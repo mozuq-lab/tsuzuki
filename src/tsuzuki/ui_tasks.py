@@ -449,15 +449,17 @@ def _tree(d: TaskDetail, items: Sequence[TaskFileItem], stats: Dict[str, DirStat
 
 def _dir_row(path: str, rel: str, name: str, stat: DirStat, section: str) -> str:
     """フォルダーの行：開閉（行を押す。キーボードは中のボタン）、フォルダーの @、名前と中の数、一番新しい更新日時。
-    列は、その段のファイルの行と同じ数だけ置く（選ぶ欄・印・関わり・大きさは空ける）。"""
+    列は、その段のファイルの行と同じ数だけ置く（選ぶ欄・印・関わり・大きさは空ける。狭いカードで関わりと大きさの
+    列を省くので、空けた欄にも rl・sz の class を付ける）。"""
     ref = at_reference(path)
     label = "@ をコピー：%s/" % rel
     at = _button("@", "at", ("data-action", "copy"), ("data-copy", ref), ("aria-label", label), ("title", label))
     pin_slot = "<span></span>" if section == "doc" else ""
     cls = "doc dc dir" if section == "doc" else "doc wk dir"
     return ('<div class="%s" data-action="dir-toggle"><span></span>%s%s<button type="button" class="dn" '
-            'aria-expanded="false">%s/<span class="n">%s件</span></button><span></span><span class="tm">%s</span>'
-            '<span></span></div>' % (cls, at, pin_slot, _e(name), _n(stat.count), _e(_mtime(stat.newest))))
+            'aria-expanded="false">%s/<span class="n">%s件</span></button><span class="rl"></span>'
+            '<span class="tm">%s</span><span class="sz"></span></div>' % (
+                cls, at, pin_slot, _e(name), _n(stat.count), _e(_mtime(stat.newest))))
 
 
 def _file_name(text: str, tags: str = "") -> str:
@@ -484,12 +486,10 @@ def _doc_row(item: TaskFileItem, name: str, home: Optional[str], *, label: Optio
     pin = _button("★" if pinned else "☆", "pin", ("data-action", "task-pin"), ("data-path", item.path),
                   ("data-pin", "false" if pinned else "true"), ("aria-pressed", "true" if pinned else "false"),
                   ("aria-label", "%s：%s" % (verb, label)), ("title", verb))
-    tags = ""
-    if item.missing:
-        tags += '<span class="tag missing">見つかりません</span>'
-    if copy_to_task and item.copied:
-        tags += '<span class="tag copied">コピー済み</span>'
-    tip = "\n".join(t for t in (item.title, _tilde(item.path, home) if home else item.path, item.excerpt) if t)
+    states = (["見つかりません"] if item.missing else []) + (["コピー済み"] if copy_to_task and item.copied else [])
+    tags = "".join('<span class="tag %s">%s</span>' % ("missing" if state == "見つかりません" else "copied", state)
+                   for state in states)
+    tip = "\n".join(t for t in [item.title, _tilde(item.path, home) if home else item.path, item.excerpt] + states if t)
     pairs = [("class", "p")] + ([("data-doc", item.doc_id)] if item.doc_id is not None and not item.missing else [])
     title = '<span%s><span class="tt">%s</span>%s</span>' % (
         _attrs(*pairs, ("title", tip)), _e(item.title), _file_name("" if name == item.title else name, tags))

@@ -730,11 +730,34 @@ class TaskViewAssetsTest(unittest.TestCase):
         self.assertIn("display: contents", _rule(css, ".task-card .doc .p"))
         self.assertIn("text-overflow: ellipsis", _rule(css, ".task-card .doc .tt"))
         self.assertIn("padding-left", _rule(css, ".task-card .dir-body"))
-        # 狭いカードでは、ファイル名を題の下の行に落とす
+        self.assertIn("row-gap: 0", _rule(css, ".task-card .doc"))  # 2行の行で、名前が次の行の題に寄らない
+        self.assertIn("order: -1", _rule(css, ".tag"))  # 「見つかりません」は名前より前に出し、切らない
+        # 中くらいのカード（アプリの既定の窓）：大きさの列を省いて1行のまま。狭いカード：ファイル名を2行目へ
         self.assertIn("container-type: inline-size", _rule(css, ".task-card"))
-        narrow = re.search(r"@container \(max-width: \d+px\) \{\n(.*?)\n\}", css, re.S)
+        middle = re.search(r"@container \(max-width: 759\.98px\) \{\n(.*?)\n\}", css, re.S)
+        self.assertIsNotNone(middle, "中くらいのカードの @container がない")
+        self.assertRegex(middle.group(1), r"\.task-card \.doc \.sz \{ display: none; \}")
+        self.assertNotIn("grid-row", middle.group(1))
+        narrow = re.search(r"@container \(max-width: 599\.98px\) \{\n(.*?)\n\}", css, re.S)
         self.assertIsNotNone(narrow, "狭いカードの @container がない")
-        self.assertRegex(narrow.group(1), r"\.task-card \.doc\.dc \.fn \{[^}]*grid-row: 2")
+        self.assertLess(middle.start(), narrow.start())  # 狭いほうが後（上書きする）
+        # 1行目は題が更新日時の列まで使い、2行目にファイル名と更新日時（フォルダーの行は1行のまま）
+        self.assertRegex(narrow.group(1), r"\.task-card \.doc\.dc \.tt \{ grid-column: 5 / 7; \}")
+        self.assertRegex(narrow.group(1), r"\.task-card \.doc\.dc \.fn \{ grid-column: 4 / 6; grid-row: 2; \}")
+        self.assertRegex(narrow.group(1), r"\.task-card \.doc\.dc \.tm \{ grid-column: 6; grid-row: 2; \}")
+        self.assertRegex(narrow.group(1), r"\.task-card \.doc\.dc\.dir \.tm \{ grid-row: 1; \}")
+        self.assertRegex(narrow.group(1), r"\.task-card \.doc \.rl \{ display: none; \}")
+        # 列の数：行が出す欄の数と合う（資料 9・コピーの列付き 10・作業用 7。中くらいで大きさ、狭いと関わりも省く）
+        def columns(block, selector):
+            rule = re.search(r"%s(?:, [^{]*)? \{[^}]*grid-template-columns: ([^;]*);" % re.escape(selector), block)
+            self.assertIsNotNone(rule, selector)
+            return len(re.findall(r"minmax\([^)]*\)|[\d.]+(?:px|rem)", rule.group(1)))
+        self.assertEqual([columns(css, ".task-card .doc.dc {"[:-2]), columns(css, ".task-card .doc.dc.cpy"),
+                          columns(css, ".task-card .doc.wk")], [9, 10, 7])
+        self.assertEqual([columns(middle.group(1), ".task-card .doc.dc"), columns(middle.group(1), ".task-card .doc.dc.cpy"),
+                          columns(middle.group(1), ".task-card .doc.wk")], [8, 9, 6])
+        self.assertEqual([columns(narrow.group(1), ".task-card .doc.dc"), columns(narrow.group(1), ".task-card .doc.dc.cpy"),
+                          columns(narrow.group(1), ".task-card .doc.wk")], [6, 6, 5])
         # 開閉の印と、「ほか N件を出す」と「畳む」の切り替えは aria-expanded で
         self.assertRegex(css, r'\.dn\[aria-expanded="true"\]::before \{[^}]*content: "▾"')
         self.assertRegex(css, r'\.more\[aria-expanded="true"\] \.lo')

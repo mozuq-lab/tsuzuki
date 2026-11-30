@@ -701,6 +701,7 @@ mark.cur { background: var(--mark-current); box-shadow: 0 0 0 1px var(--accent);
   display: grid;
   align-items: center;
   column-gap: .45rem;
+  row-gap: 0;  /* .doc の gap を引き継がない（狭いカードの2行の行で、名前が次の行の題に寄らない） */
   padding: .12rem .3rem;
   border-radius: 5px;
   white-space: nowrap;
@@ -732,7 +733,8 @@ mark.cur { background: var(--mark-current); box-shadow: 0 0 0 1px var(--accent);
 /* パスが入りきらなければ、フォルダーの部分だけを「…」で切る。名前は縮めず、名前だけで列を超えるときに限って切る */
 .fd { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-secondary); }
 .fb { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
-.tag { flex: none; margin-left: .5rem; font-family: var(--font); font-size: 10px; }
+/* 「見つかりません」「コピー済み」は名前より前に出す（名前は縮めないので、後ろだと切れる） */
+.tag { flex: none; order: -1; margin-right: .5rem; font-family: var(--font); font-size: 10px; }
 .tag.missing { color: var(--gone-text); }
 .tag.copied { color: var(--accent); }
 .task-card .doc .rl, .task-card .doc .tm, .task-card .doc .sz { font-size: 11px; color: var(--text-secondary); }
@@ -794,21 +796,31 @@ mark.cur { background: var(--mark-current); box-shadow: 0 0 0 1px var(--accent);
 .task-card .foot { display: flex; justify-content: flex-end; gap: .5rem; margin-top: .9rem; padding-top: .6rem; border-top: 1px solid var(--border); }
 .task-card .link > .more { margin-left: auto; }  /* 会話の行の「外す」は右の端に */
 
-/* 狭いカード：題とファイル名の両方に読める幅が取れないときは、資料の行を2行にする。1行目は題（ほかの場所の資料は、
-   右に「タスクへコピー」）、2行目は題の下にファイル名と、関わり・更新日時・大きさ */
-@container (max-width: 760px) {
-  .task-card .doc.dc, .task-card .doc.dc.cpy {
-    grid-template-columns: 14px 1.5rem 1.1rem 4.2rem minmax(0, 1fr) 2.4rem 6.2rem 3.2rem;
+/* 中くらいのカード（アプリの既定の窓 1280px など）：大きさの列を省き、1行のまま題とファイル名に幅を回す */
+@container (max-width: 759.98px) {
+  .task-card .doc .sz { display: none; }
+  .task-card .doc.dc { grid-template-columns: 14px 1.5rem 1.1rem 4.4rem minmax(0, 1fr) minmax(0, 1fr) 2.4rem 6rem; }
+  .task-card .doc.dc.cpy {
+    grid-template-columns: 14px 1.5rem 1.1rem 4.4rem minmax(0, 1fr) minmax(0, 1fr) 2.4rem 6rem 6.6rem;
   }
-  .task-card .doc.dc .tt { grid-column: 5 / 9; grid-row: 1; }
-  .task-card .doc.dc.cpy .tt { grid-column: 5 / 6; }
-  .task-card .doc.dc.cpy > :last-child { grid-column: 6 / 9; grid-row: 1; justify-self: end; }
-  .task-card .doc.dc .fn { grid-column: 5 / 6; grid-row: 2; }
-  .task-card .doc.dc .rl { grid-column: 6; grid-row: 2; }
-  .task-card .doc.dc .tm { grid-column: 7; grid-row: 2; }
-  .task-card .doc.dc .sz { grid-column: 8; grid-row: 2; }
+  .task-card .doc.wk { grid-template-columns: 14px 1.5rem 3.2rem minmax(0, 1fr) 2.4rem 6rem; }
+}
+
+/* 狭いカード：資料の行を2行にする。1行目は種類と題（題は更新日時の列まで使う。ほかの場所の資料は、右に
+   「タスクへコピー」）、2行目は種類の列からファイル名と、更新日時（関わりも省く）。フォルダーの行は1行のまま */
+@container (max-width: 599.98px) {
+  .task-card .doc { padding: .2rem .3rem; }
+  .task-card .doc .rl { display: none; }
+  .task-card .doc.dc { grid-template-columns: 14px 1.5rem 1.1rem 4.2rem minmax(0, 1fr) 6rem; }
+  .task-card .doc.dc.cpy { grid-template-columns: 14px 1.5rem 1.1rem 4.2rem minmax(0, 1fr) 6.6rem; }
+  .task-card .doc.dc .tt { grid-column: 5 / 7; }
+  .task-card .doc.dc.cpy .tt { grid-column: 5; }
+  .task-card .doc.dc .fn { grid-column: 4 / 6; grid-row: 2; }
+  .task-card .doc.dc .tm { grid-column: 6; grid-row: 2; }
+  .task-card .doc.dc.cpy > :last-child { grid-column: 6; grid-row: 1; justify-self: end; }
   .task-card .doc.dc.dir .dn { grid-column: 4 / 6; }
-  .task-card .doc.dc.dir .tm { grid-column: 7; grid-row: 1; }
+  .task-card .doc.dc.dir .tm { grid-row: 1; }
+  .task-card .doc.wk { grid-template-columns: 14px 1.5rem 3rem minmax(0, 1fr) 6rem; }
 }
 
 /* 右：新しいタスクの入力欄 */

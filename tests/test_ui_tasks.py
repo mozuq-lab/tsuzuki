@@ -644,6 +644,7 @@ class UiTasksTest(SafeMarkup, unittest.TestCase):
         self.assertNotIn("@ コピー</button>", html)
         # 見つからない資料：印を出し、選ぶ欄と @ を止め、開けない。☆ は押せる（印を外せるように）
         self.assertIn('<span class="tag missing">見つかりません</span>', rows[4])
+        self.assertRegex(rows[4], r'title="gone\.md\n/Users/me/old/gone\.md\n見つかりません"')  # 題の title にも
         self.assertRegex(rows[4], r'<input type="checkbox" class="pick"[^>]* disabled>')
         self.assertRegex(rows[4], r'<button class="at"[^>]* disabled>@</button>')
         self.assertIn('<span class="p" title=', rows[4])
@@ -680,7 +681,8 @@ class UiTasksTest(SafeMarkup, unittest.TestCase):
             '<span></span><button class="at" data-action="copy" data-copy="@&quot;{t}/old site&quot;" '
             'aria-label="@ をコピー：old site/" title="@ をコピー：old site/">@</button><span></span>'
             '<button type="button" class="dn" aria-expanded="false">old site/<span class="n">2件</span></button>'
-            '<span></span><span class="tm">{w}</span><span></span>').format(t=TASK, w=fmt_local(iso_utc(when))))
+            '<span class="rl"></span><span class="tm">{w}</span><span class="sz"></span>').format(
+                t=TASK, w=fmt_local(iso_utc(when))))
         self.assertIn('aria-label="@ をコピー：old site/b/"', dirs_rows[2])
         # フォルダーの中の行のファイル名の列は、名前だけ
         self.assertIn('<span class="tt">X</span><span class="fn"><span class="fb">x.html</span></span>', folder)
@@ -932,6 +934,7 @@ class UiTasksTest(SafeMarkup, unittest.TestCase):
         self.assertRegex(rows[2], r'<button class="cp" data-action="task-copy-doc" title="台帳にない資料はコピーできません" '
                                   r'disabled>タスクへコピー')
         self.assertIn('<span class="tag copied">コピー済み</span>', rows[3])
+        self.assertIn("\nコピー済み\"", rows[3])
         self.assertNotIn("コピー済み", rows[0])
 
     def test_card_foot_order(self):
