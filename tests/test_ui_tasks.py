@@ -9,7 +9,7 @@ from html.parser import HTMLParser
 from tsuzuki.render import fmt_local
 from tsuzuki.retention import iso_utc
 from tsuzuki.tasks import STAGES, TaskFile, stage_label
-from tsuzuki.taskviews import TaskDetail, TaskFileItem, TaskRow, TaskSessionItem
+from tsuzuki.taskviews import DirStat, TaskDetail, TaskFileItem, TaskRow, TaskSessionItem
 from tsuzuki.ui_tasks import (WORKSPACE_NOTE, CardPrep, at_reference, frag_new_task, frag_task_card, frag_task_settings, frag_task_filters,
                               frag_task_list)
 from tsuzuki.views import SessionRow
@@ -28,6 +28,7 @@ ALLOWED_TAGS = {"div", "span", "em", "h4", "button", "br", "p", "ul", "ol", "li"
                 "table", "thead", "tbody", "tr", "th", "td", "strong", "a", "h1", "h2", "h3", "h5", "h6", "input",
                 "form", "label", "select", "option", "textarea", "details", "summary"}
 ALLOWED_ATTRS = {"class", "id", "disabled", "title", "href", "rel", "target", "align", "start", "aria-label", "type",
+                 "aria-expanded", "aria-pressed",
                  "name", "value", "required", "maxlength", "placeholder", "autocomplete", "spellcheck", "rows", "hidden", "selected"}
 
 
@@ -605,45 +606,87 @@ class UiTasksTest(SafeMarkup, unittest.TestCase):
         empty = frag_task_card(make_detail(folder_files=[], shared_docs=[], other_docs=[], shared_total=0,
                                            other_total=0), resume_default="vscode")
         self.assertIn("資料はありません", empty)
+        pinned_only = frag_task_card(make_detail(folder_files=[], shared_docs=[], other_docs=[], shared_total=0,
+                                                 other_total=0, pinned=[make_detail().folder_files[1]]),
+                                     resume_default="vscode")
+        self.assertNotIn("資料はありません", pinned_only)
 
     def test_card_documents(self):
-        missing = file_item("/Users/me/old/gone.md", missing=True, relation="名指し")
+        missing = file_item("/Users/me/old/gone.md", missing=True, relation="名指し", doc_id=30)
         d = make_detail(folder_cut=True, other_docs=make_detail().other_docs + [missing], other_total=2)
         html = frag_task_card(d, resume_default="vscode")
+        self.assertSafe(html)
         self.assertIn('<div class="sec">資料 5<button class="more" data-action="copy-picked">選んだファイルの @ をまとめてコピー'
                       '</button></div>', html)
-        self.assertEqual(re.findall(r'<div class="fold">([^<]*)</div>', html),
-                         ["このタスクのフォルダー", "共通の資料", "ほかの場所の資料"])
-        rows = re.findall(r'<div class="doc">(.*?)</div>', html)
+        self.assertEqual(re.findall(r'<div class="fold">([^<]*)<span class="n">([^<]*)</span></div>', html),
+                         [("このタスクのフォルダー", "2"), ("共通の資料", "1"), ("ほかの場所の資料", "2")])
+        rows = re.findall(r'<div class="doc dc(?: cpy)?">(.*?)</div>', html, re.S)
         self.assertEqual(len(rows), 5)
         self.assertEqual(rows[1], (
             '<input type="checkbox" class="pick" data-copy="@{t}/research-expiry.md" '
             'aria-label="選ぶ：research-expiry.md">'
-            '<span class="ty">調査</span><span class="p" data-doc="12">期限はどこで決まるか<span class="fn">research-expiry.md'
-            '</span><span class="ex">期限は2か所で決まる</span></span><span class="w">作った</span>'
-            '<button class="cp" data-action="copy" data-copy="@{t}/research-expiry.md">@ コピー</button>').format(t=TASK))
-        self.assertIn('<span class="fn">task.md</span>', rows[0])
-        self.assertIn('<span class="fn">shared/auth-overview.md</span>', rows[2])  # 共通の資料は置き場所からのパス
-        self.assertIn('<span class="fn">/Users/me/dev/web-app/docs/api.md</span>', rows[3])
+            '<button class="at" data-action="copy" data-copy="@{t}/research-expiry.md" '
+            'aria-label="@ をコピー：research-expiry.md" title="@ をコピー：research-expiry.md">@</button>'
+            '<button class="pin" data-action="task-pin" data-path="{t}/research-expiry.md" data-pin="true" '
+            'aria-pressed="false" aria-label="印を付ける：research-expiry.md" title="印を付ける">☆</button>'
+            '<span class="ty">調査</span>'
+            '<span class="p" data-doc="12" title="期限はどこで決まるか\n{t}/research-expiry.md\n期限は2か所で決まる">'
+            '<span class="tt">期限はどこで決まるか</span><span class="fn"><span class="fb">research-expiry.md</span></span>'
+            '</span><span class="rl">作った</span><span class="tm"></span><span class="sz"></span>').format(t=TASK))
+        # ファイル名の列：共通の資料は置き場所からのパス、ほかの場所の資料はパス（フォルダーの部分と名前に分ける）
+        self.assertIn('<span class="fn"><span class="fd">shared/</span><span class="fb">auth-overview.md</span></span>',
+                      rows[2])
+        self.assertIn('<span class="fd">/Users/me/dev/web-app/docs/</span><span class="fb">api.md</span>', rows[3])
         tilde = frag_task_card(d, resume_default="vscode", home=HOME)
-        self.assertIn('<span class="fn">~/dev/web-app/docs/api.md</span>', tilde)
-        # 見つからない資料は、そう書き、コピーと選ぶ欄を止める
-        self.assertIn('<span class="ex missing">見つかりません</span>', rows[4])
-        self.assertIn(' disabled>@ コピー</button>', rows[4])
+        self.assertIn('<span class="fd">~/dev/web-app/docs/</span><span class="fb">api.md</span>', tilde)
+        # 冒頭は行に出さず、題の title に入れる。右の端の「@ コピー」はない
+        self.assertNotIn(">期限は2か所で決まる<", html)
+        self.assertNotIn("@ コピー</button>", html)
+        # 見つからない資料：印を出し、選ぶ欄と @ を止め、開けない。☆ は押せる（印を外せるように）
+        self.assertIn('<span class="tag missing">見つかりません</span>', rows[4])
         self.assertRegex(rows[4], r'<input type="checkbox" class="pick"[^>]* disabled>')
-        self.assertNotIn("data-doc", rows[4])
+        self.assertRegex(rows[4], r'<button class="at"[^>]* disabled>@</button>')
+        self.assertIn('<span class="p" title=', rows[4])
+        self.assertNotRegex(rows[4], r'<button class="pin"[^>]* disabled')
         work = html[html.index('<div class="sec">作業用のファイル'):]
         self.assertIn("フォルダーのファイルが多いため、すべては並べていません", work)
         self.assertNotIn("（ほか", html)
-        # 共通の資料とほかの場所の資料は上限まで。並べなかった数を出す
-        capped = frag_task_card(make_detail(shared_total=1, other_total=60), resume_default="vscode")
-        self.assertEqual(re.findall(r'<div class="listnote">([^<]*)</div>', capped),
-                         ["新しい順に50件まで並べています（ほか 59件）"])
-        self.assertLess(capped.index("ほかの場所の資料"), capped.index("（ほか 59件）"))
-        # 名前と題が同じなら、名前を2回出さない
-        plain = frag_task_card(make_detail(folder_files=[file_item(TASK + "/shot.png", rel_path="shot.png")]),
+        # 題がファイル名と同じなら、ファイル名の列を空ける（ファイル名の列に名前だけを出す所）
+        plain = frag_task_card(make_detail(folder_files=[file_item(TASK + "/memo.md", rel_path="memo.md")]),
                                resume_default="vscode")
-        self.assertIn('<span class="p">shot.png</span>', plain)
+        self.assertIn('<span class="tt">memo.md</span><span class="fn"></span>', plain)
+        other = frag_task_card(make_detail(other_docs=[file_item("/Users/me/x/memo.md")]), resume_default="vscode")
+        self.assertIn('<span class="tt">memo.md</span><span class="fn"><span class="fd">/Users/me/x/</span>', other)
+
+    def test_folders_fold_under_their_own_rows(self):
+        when = 1795243515.0
+        files = [file_item(TASK + "/task.md", rel_path="task.md", kind="cover", kind_label="表紙", title="題", doc_id=11),
+                 file_item(TASK + "/old site/b/x.html", rel_path="old site/b/x.html", title="X"),
+                 file_item(TASK + "/notes/m.md", rel_path="notes/m.md", title="M"),
+                 file_item(TASK + "/old site/a.html", rel_path="old site/a.html", title="A")]
+        dirs = {"old site": DirStat(2, when), "old site/b": DirStat(1, None), "notes": DirStat(1, None)}
+        html = frag_task_card(make_detail(folder_files=files, doc_dirs=dirs), resume_default="vscode")
+        self.assertSafe(html)
+        folder = html[html.index("このタスクのフォルダー"):html.index("共通の資料")]
+        self.assertIn('このタスクのフォルダー<span class="n">4</span>', folder)  # 見出しはフォルダーの中も数える
+        # 直下のファイルの後に、フォルダーを名前順に。フォルダーの中は、閉じた箱に入れる
+        order = re.findall(r'<span class="tt">([^<]*)</span>|class="dn" aria-expanded="false">([^<]*)<span', folder)
+        self.assertEqual([a or b for a, b in order], ["題", "notes/", "M", "old site/", "A", "b/", "X"])
+        self.assertIn('<div class="dir-body" data-key="doc:old site" hidden>', folder)
+        self.assertIn('<div class="dir-body" data-key="doc:old site/b" hidden>', folder)
+        self.assertEqual(folder.count('<div class="dir-body"'), 3)
+        dirs_rows = re.findall(r'<div class="doc dc dir" data-action="dir-toggle">(.*?)</div>', folder)
+        self.assertEqual(dirs_rows[1], (
+            '<span></span><button class="at" data-action="copy" data-copy="@&quot;{t}/old site&quot;" '
+            'aria-label="@ をコピー：old site/" title="@ をコピー：old site/">@</button><span></span>'
+            '<button type="button" class="dn" aria-expanded="false">old site/<span class="n">2件</span></button>'
+            '<span></span><span class="tm">{w}</span><span></span>').format(t=TASK, w=fmt_local(iso_utc(when))))
+        self.assertIn('aria-label="@ をコピー：old site/b/"', dirs_rows[2])
+        # フォルダーの中の行のファイル名の列は、名前だけ
+        self.assertIn('<span class="tt">X</span><span class="fn"><span class="fb">x.html</span></span>', folder)
+        # / で始まる相対パス（来ないはずの形）でも、空の名前のフォルダーを作らない
+        odd = frag_task_card(make_detail(folder_files=[file_item("/x/a.md", rel_path="/x/a.md")]), resume_default="vscode")
+        self.assertNotIn('class="dn"', odd)
 
     def work(self):
         when = 1795243515.0
@@ -654,22 +697,30 @@ class UiTasksTest(SafeMarkup, unittest.TestCase):
                 file_item(TASK + "/sql/seed users.sql", rel_path="sql/seed users.sql", ext=".sql", mtime=when, size=3000)]
 
     def test_card_work_files(self):
-        html = frag_task_card(make_detail(work_files=self.work(), work_total=4), resume_default="vscode")
+        html = frag_task_card(make_detail(work_files=self.work(), work_total=4,
+                                          work_dirs={"sql": DirStat(3, 1795243515.0)}), resume_default="vscode")
         self.assertSafe(html)
         section = html[html.index('<div class="sec">作業用のファイル 4</div>'):html.index('<div class="foot">')]
         self.assertLess(html.index('<div class="sec">資料 '), html.index("作業用のファイル 4"))
-        self.assertEqual(re.findall(r'<div class="fold">([^<]*)</div>', section), ["./", "sql/"])
-        rows = re.findall(r'<div class="doc">(.*?)</div>', section)
+        self.assertNotIn("./", section)
+        rows = re.findall(r'<div class="doc wk">(.*?)</div>', section)
         when = fmt_local(iso_utc(1795243515.0))
         self.assertEqual(rows[0], (
             '<input type="checkbox" class="pick" data-copy="@{t}/check-login.sql" aria-label="選ぶ：check-login.sql">'
-            '<span class="ty">SQL</span><span class="p">check-login.sql</span>'
-            '<span class="w">書いた ・ {w} ・ 1KB</span>'
-            '<button class="cp" data-action="copy" data-copy="@{t}/check-login.sql">@ コピー</button>').format(
+            '<button class="at" data-action="copy" data-copy="@{t}/check-login.sql" '
+            'aria-label="@ をコピー：check-login.sql" title="@ をコピー：check-login.sql">@</button>'
+            '<span class="ty">SQL</span>'
+            '<span class="p" title="{t}/check-login.sql"><span class="fn"><span class="fb">check-login.sql</span></span>'
+            '</span><span class="rl">書いた</span><span class="tm">{w}</span><span class="sz">1KB</span>').format(
                 t=TASK, w=when))
-        self.assertIn('<span class="p" data-doc="40">result.csv</span>', rows[1])
-        self.assertIn('<span class="ty"></span><span class="p">Makefile</span><button', rows[2])
+        self.assertIn('<span class="p" data-doc="40" title=', rows[1])
+        self.assertIn('<span class="ty"></span>', rows[2])  # 拡張子のないファイル
+        # sql/ は閉じたフォルダーの行。数は 300件で切る前の数
+        self.assertIn('<div class="doc wk dir" data-action="dir-toggle"><span></span><button class="at"', section)
+        self.assertIn('class="dn" aria-expanded="false">sql/<span class="n">3件</span>', section)
+        self.assertIn('<div class="dir-body" data-key="work:sql" hidden>', section)
         self.assertIn('data-copy="@&quot;%s/sql/seed users.sql&quot;"' % TASK, rows[3])
+        self.assertNotIn('class="pin"', section)  # 作業用のファイルに印は付けない
         self.assertNotIn("作業用のファイル", frag_task_card(make_detail(), resume_default="vscode"))
 
     def test_work_files_notes(self):
@@ -678,6 +729,7 @@ class UiTasksTest(SafeMarkup, unittest.TestCase):
         section = capped[capped.index("作業用のファイル 24"):]
         self.assertEqual(re.findall(r'<div class="listnote">([^<]*)</div>', section),
                          ["新しい順に300件まで並べています（ほか 20件）", "フォルダーのファイルが多いため、すべては並べていません"])
+        self.assertIn('</div></div><div class="listnote">', section)  # 添え書きはフォルダーの箱の外、段の最後
         only_cut = frag_task_card(make_detail(folder_cut=True), resume_default="vscode")
         self.assertIn('<div class="sec">作業用のファイル 0</div>', only_cut)
 
@@ -686,24 +738,74 @@ class UiTasksTest(SafeMarkup, unittest.TestCase):
         spaced = file_item(TASK + '/a b/"x y".sql', rel_path='a b/"x y".sql', ext=".sql")
         html = frag_task_card(make_detail(work_files=[evil, spaced], work_total=2), resume_default="vscode")
         m = self.assertSafe(html)
-        self.assertIn(EVIL + "/", m.text)
         self.assertIn(EVIL_FILE, m.text)
         self.assertIn('@%s/a b/"x y".sql' % TASK, m.values("data-copy"))
+        self.assertIn('@"%s/a b"' % TASK, m.values("data-copy"))  # フォルダーの @
+        self.assertIn("work:a b", m.values("data-key"))
 
     def test_document_rows_show_when_and_size(self):
         item = file_item(TASK + "/research-x.md", rel_path="research-x.md", kind="research", kind_label="調査",
                          relation="作った", mtime=1795243515.0, size=6144)
         html = frag_task_card(make_detail(folder_files=[item]), resume_default="vscode")
-        self.assertIn('<span class="w">作った ・ %s ・ 6KB</span>' % fmt_local(iso_utc(1795243515.0)), html)
+        self.assertIn('<span class="rl">作った</span><span class="tm">%s</span><span class="sz">6KB</span>'
+                      % fmt_local(iso_utc(1795243515.0)), html)
+
+    def test_shared_and_other_show_ten_then_the_rest_on_request(self):
+        many = [file_item(ROOT + "/shared/n%02d.md" % i, kind="notes", kind_label="メモ", doc_id=100 + i)
+                for i in range(11)]
+        html = frag_task_card(make_detail(shared_docs=many, shared_total=11), resume_default="vscode")
+        self.assertSafe(html)
+        shared = html[html.index("共通の資料"):html.index("ほかの場所の資料")]
+        body = shared[shared.index('<div class="more-body" data-key="more:shared" hidden>'):]
+        self.assertEqual(len(re.findall(r'<div class="doc dc">', shared)), 11)
+        self.assertEqual(len(re.findall(r'<div class="doc dc">', body)), 1)
+        self.assertIn("n10.md", body)
+        self.assertIn('<button type="button" class="more" data-action="bundle-more" aria-expanded="false">'
+                      '<span class="lo">ほか 1件を出す</span><span class="lc">畳む</span></button>', shared)
+        ten = frag_task_card(make_detail(shared_docs=many[:10], shared_total=10), resume_default="vscode")
+        self.assertNotIn("more-body", ten)
+        self.assertNotIn("bundle-more", ten)
+        other = frag_task_card(make_detail(other_docs=many, other_total=11), resume_default="vscode")
+        self.assertIn('data-key="more:other"', other)
 
     def test_documents_heading_counts_all_not_capped(self):
-        # 資料の見出しの数は、並べた数（50件まで）でなく全体の数
+        # 資料の見出しの数は、並べた数（50件まで）でなく全体の数。50件の添え書きは、残りを出したときに見える
         many = [file_item(ROOT + "/shared/n%d.md" % i, kind="notes", kind_label="メモ", doc_id=100 + i)
                 for i in range(50)]
         d = make_detail(folder_files=[], shared_docs=many, shared_total=70, other_docs=[], other_total=0)
         html = frag_task_card(d, resume_default="vscode")
         self.assertIn('<div class="sec">資料 70', html)
-        self.assertIn("（ほか 20件）", html)
+        self.assertIn('共通の資料<span class="n">70</span>', html)
+        self.assertIn("ほか 40件を出す", html)
+        body = html[html.index('<div class="more-body"'):]
+        self.assertIn('<div class="listnote">新しい順に50件まで並べています（ほか 20件）</div></div>', body)
+
+    def test_pinned_bundle_comes_first(self):
+        pinned = [file_item(TASK + "/sub/sum.md", rel_path="sub/sum.md", kind="research", kind_label="調査",
+                            title="まとめ", doc_id=20),
+                  file_item("/Users/me/dev/web-app/docs/x.md", kind="readme", kind_label="説明・規約", title="外",
+                            doc_id=21),
+                  file_item(ROOT + "/shared/s.md", kind="notes", kind_label="メモ", title="共通", doc_id=22)]
+        html = frag_task_card(make_detail(pinned=pinned), resume_default="vscode", home=HOME)
+        self.assertSafe(html)
+        self.assertIn('<div class="sec">資料 7', html)  # 印の分も数える
+        self.assertEqual(re.findall(r'<div class="fold">([^<]*)<span', html)[0], "印を付けた資料")
+        block = html[html.index("印を付けた資料"):html.index("このタスクのフォルダー")]
+        rows = re.findall(r'<div class="doc dc cpy">(.*?)</div>', block, re.S)
+        self.assertEqual(len(rows), 3)
+        self.assertIn('<button class="pin" data-action="task-pin" data-path="%s/sub/sum.md" data-pin="false" '
+                      'aria-pressed="true" aria-label="印を外す：sub/sum.md" title="印を外す">★</button>' % TASK, rows[0])
+        self.assertIn('<span class="fd">sub/</span><span class="fb">sum.md</span>', rows[0])
+        self.assertIn('<span class="fd">~/dev/web-app/docs/</span><span class="fb">x.md</span>', rows[1])
+        self.assertIn('<span class="fd">shared/</span><span class="fb">s.md</span>', rows[2])
+        # タスクへコピーは、ほかの場所の資料の行だけ。ほかの行は、その列を空ける
+        self.assertIn('data-action="task-copy-doc" data-doc="21"', rows[1])
+        self.assertNotIn("task-copy-doc", rows[0] + rows[2])
+        self.assertTrue(rows[0].endswith('<span class="sz"></span><span></span>'))
+        # 印の束にほかの場所の資料がなければ、コピーの列を作らない
+        own = frag_task_card(make_detail(pinned=pinned[:1]), resume_default="vscode")
+        self.assertIn('<div class="doc dc">', own[own.index("印を付けた資料"):own.index("このタスクのフォルダー")])
+        self.assertIn('data-pin="true" aria-pressed="false"', html)  # 印のない資料は ☆
 
     def test_card_sessions(self):
         items = [session_item(live=True, n_children=2),
@@ -819,19 +921,18 @@ class UiTasksTest(SafeMarkup, unittest.TestCase):
         done = file_item("/Users/me/dev/web-app/docs/done.md", doc_id=31, copied=True)
         d = make_detail(other_docs=make_detail().other_docs + [missing, unknown, done], other_total=4)
         html = frag_task_card(d, resume_default="vscode")
-        rows = re.findall(r'<div class="doc">(.*?)</div>', html)
-        self.assertEqual(len(rows), 7)
         self.assertEqual(html.count('data-action="task-copy-doc"'), 4)  # ほかの場所の資料の4行だけ
-        for row in rows[:3]:
+        for row in re.findall(r'<div class="doc dc">(.*?)</div>', html, re.S):
             self.assertNotIn("task-copy-doc", row)
-        self.assertIn('<button class="cp" data-action="task-copy-doc" data-doc="14">タスクへコピー</button>'
-                      '<button class="cp" data-action="copy"', rows[3])
-        self.assertRegex(rows[4], r'data-action="task-copy-doc"[^>]* disabled>タスクへコピー')
-        self.assertRegex(rows[5], r'<button class="cp" data-action="task-copy-doc" title="台帳にない資料はコピーできません" '
+        rows = re.findall(r'<div class="doc dc cpy">(.*?)</div>', html, re.S)
+        self.assertEqual(len(rows), 4)
+        self.assertTrue(rows[0].endswith('<button class="cp" data-action="task-copy-doc" data-doc="14">タスクへコピー'
+                                         '</button>'))
+        self.assertRegex(rows[1], r'data-action="task-copy-doc"[^>]* disabled>タスクへコピー')
+        self.assertRegex(rows[2], r'<button class="cp" data-action="task-copy-doc" title="台帳にない資料はコピーできません" '
                                   r'disabled>タスクへコピー')
-        self.assertNotIn("data-doc", rows[5].split("task-copy-doc")[1].split(">")[0])
-        self.assertIn('<span class="ex copied">コピー済み</span>', rows[6])
-        self.assertNotIn("コピー済み", rows[3])
+        self.assertIn('<span class="tag copied">コピー済み</span>', rows[3])
+        self.assertNotIn("コピー済み", rows[0])
 
     def test_card_foot_order(self):
         html = frag_task_card(make_detail(), resume_default="vscode", home=HOME)
@@ -846,11 +947,14 @@ class UiTasksTest(SafeMarkup, unittest.TestCase):
                        pr_numbers=[EVIL], status="waiting")
         evil_file = file_item(TASK + "/" + EVIL_FILE, rel_path=EVIL_FILE, kind=EVIL, kind_label=EVIL, title=EVIL,
                               excerpt=EVIL, relation=EVIL, doc_id=5)
+        evil_nested = file_item(TASK + "/" + EVIL + "/" + EVIL_FILE, rel_path=EVIL + "/" + EVIL_FILE, kind=EVIL,
+                                kind_label=EVIL, title=EVIL, relation=EVIL, ext=EVIL)
         detail = make_detail(
             row=row, path=ROOT + "/" + EVIL_NAME, task_md=ROOT + "/" + EVIL_NAME + "/task.md", created=EVIL,
             updated_at=EVIL, sections={k: EVIL for k in ("現在地", "次の一手", "待っていること", "決めたこと")},
             after=(EVIL, EVIL), warnings=[EVIL], ticket_links=[(EVIL, EVIL), (EVIL, None)], branch=EVIL, prs=[EVIL, "https://x.example/" + EVIL],
-            folder_files=[evil_file], shared_docs=[evil_file], other_docs=[evil_file],
+            folder_files=[evil_file, evil_nested], shared_docs=[evil_file], other_docs=[evil_file], pinned=[evil_file],
+            work_files=[evil_nested], work_total=1,
             sessions=[session_item(id='x" onclick="alert(1)', title=EVIL, rule=EVIL, label=EVIL, live=True)])
         fragments = {
             "filters": frag_task_filters({"open": 1, "done": 0, "all": 1}, [(4, EVIL, 1)], status="open", place=4,

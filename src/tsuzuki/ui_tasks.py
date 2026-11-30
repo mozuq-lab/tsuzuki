@@ -12,13 +12,14 @@ import os
 import re
 import time
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from tsuzuki.render import fmt_local, render_markdown, render_plain
 from tsuzuki.retention import iso_utc
-from tsuzuki.tasks import SHARED_DIR, STAGES, TaskFile, at_reference, no_waiting, stage_label, ticket_numbers
-from tsuzuki.taskviews import (DOC_BUNDLE_LIMIT, STATUS_LABELS, WORK_FILES_LIMIT, TaskDetail, TaskFileItem, TaskRow,
-                              TaskSessionItem)
+from tsuzuki.tasks import (SHARED_DIR, STAGES, TaskFile, at_reference, no_waiting, stage_label, ticket_numbers,
+                           within)
+from tsuzuki.taskviews import (DOC_BUNDLE_LIMIT, STATUS_LABELS, WORK_FILES_LIMIT, DirStat, TaskDetail, TaskFileItem,
+                              TaskRow, TaskSessionItem)
 from tsuzuki.taskwrite import short_name_of
 from tsuzuki.ui_render import (Attr, _attrs, _badges, _button, _e, _filter_row, _join, _mtime, _n, _period, _size,
                                 _tilde)
@@ -33,6 +34,7 @@ FROM_PR = "PR の記録から"
 NO_CURRENT = "task.md に現在地がありません"  # taskviews の注意と同じ文。現在地の枠の中に添える
 NOT_IN_LEDGER = "台帳にない資料はコピーできません"
 NOT_INDEXED = "task.md はまだ台帳に入っていません"
+DOC_BUNDLE_SHOWN = 10  # 共通の資料とほかの場所の資料を、初めに見せる数（残りは「ほか N件を出す」で開く）
 _PR_NUMBER = re.compile(r"/(\d+)/?$")
 _LINK_SCHEMES = ("http://", "https://")
 
@@ -241,7 +243,7 @@ def frag_task_card(d: TaskDetail, *, resume_default: str, home: Optional[str] = 
            '<div class="dh"><div class="head"><h4>%s</h4><div class="meta">%s</div></div><div class="btns">%s</div>'
            '</div>' % (_e(row.title), meta, _card_buttons(d, resume_default, vscode_terminal)),
            _steps(row, d.sections.get("待っていること")), _status_box(d, boxed), _fields(d), _card_prep(prep), _sessions(d.sessions), _documents(d, home),
-           _work_files(d)]
+           _work_files(d, home)]
     out.append(_foot(d, home))
     out += ['<div class="notice">%s</div>' % _e(note) for note in notes]
     out.append("</div>")
@@ -356,77 +358,165 @@ def _field(label: str, value_html: str, *, empty: str = "なし") -> str:
 
 
 def _documents(d: TaskDetail, home: Optional[str]) -> str:
-    """資料の3つの束（このタスクのフォルダー・共通の資料・ほかの場所の資料）。行ごとの @ コピーと選ぶ欄、
-    選んだ資料の @ をまとめてコピーするボタン。"""
+    """資料の束：印を付けた資料・このタスクのフォルダー（サブフォルダーは畳む）・共通の資料・ほかの場所の資料
+    （どちらも初めは DOC_BUNDLE_SHOWN 件）。見出しに、選んだ資料の @ をまとめてコピーするボタン。"""
     root = os.path.dirname(d.path)
     # 共通の資料とほかの場所の資料は50件までしか並べないので、見出しの数は全体の数で出す
-    total = len(d.folder_files) + d.shared_total + d.other_total
+    total = len(d.pinned) + len(d.folder_files) + d.shared_total + d.other_total
     out = ['<div class="sec">資料 %s%s</div>' % (
         _n(total), _button("選んだファイルの @ をまとめてコピー", "more", ("data-action", "copy-picked")))]
-    bundles = (("このタスクのフォルダー", d.folder_files, lambda item: item.rel_path, 0),
-               ("共通の資料", d.shared_docs, lambda item: os.path.relpath(item.path, root), d.shared_total),
-               ("ほかの場所の資料", d.other_docs, lambda item: _tilde(item.path, home) if home else item.path,
-                d.other_total))
-    for heading, items, shown, bundle_total in bundles:
+    if d.pinned:
+        copy_col = any(_is_other(item, d.path, root) for item in d.pinned)
+        out.append(_fold("印を付けた資料", len(d.pinned)))
+        out += [_doc_row(item, _place_name(item, d.path, root, home), home, pinned=True, copy_col=copy_col,
+                         copy_to_task=_is_other(item, d.path, root)) for item in d.pinned]
+    if d.folder_files:
+        out.append(_fold("このタスクのフォルダー", len(d.folder_files)))
+        out += _tree(d, d.folder_files, d.doc_dirs, "doc", lambda item: _doc_row(
+            item, os.path.basename(item.rel_path), home, label=item.rel_path))
+    bundles = (("共通の資料", "shared", d.shared_docs, lambda item: os.path.relpath(item.path, root), d.shared_total,
+                False),
+               ("ほかの場所の資料", "other", d.other_docs, lambda item: _tilde(item.path, home) if home else item.path,
+                d.other_total, True))
+    for heading, key, items, shown, bundle_total, copy_to_task in bundles:
         if not items:
             continue
-        out.append('<div class="fold">%s</div>' % heading)
-        out += [_file_row(item, shown(item), copy_to_task=items is d.other_docs) for item in items]
+        out.append(_fold(heading, bundle_total))
+        rows = [_doc_row(item, shown(item), home, copy_col=copy_to_task, copy_to_task=copy_to_task) for item in items]
+        note = ""
         if bundle_total > len(items):  # 共通の資料とほかの場所の資料は、新しい順に上限まで
-            out.append('<div class="listnote">新しい順に%s件まで並べています（ほか %s件）</div>'
-                       % (_n(DOC_BUNDLE_LIMIT), _n(bundle_total - len(items))))
+            note = ('<div class="listnote">新しい順に%s件まで並べています（ほか %s件）</div>'
+                    % (_n(DOC_BUNDLE_LIMIT), _n(bundle_total - len(items))))
+        out += _more(rows, note, "more:" + key)
     if not total:
         out.append('<div class="empty">資料はありません</div>')
     return "".join(out)
 
 
-def _file_row(item: TaskFileItem, name: str, *, copy_to_task: bool = False) -> str:
-    """選ぶ欄・種類・題（台帳の資料なら押すと開く）と名前と冒頭・関わり方・@ コピー。見つからない資料は、
-    そう書いてコピーと選ぶ欄を止める。copy_to_task（ほかの場所の資料）なら、@ コピーの前に「タスクへコピー」
-    を置く（台帳にない資料と見つからない資料では押せない）。"""
+def _fold(heading: str, count: int) -> str:
+    return '<div class="fold">%s<span class="n">%s</span></div>' % (_e(heading), _n(count))
+
+
+def _more(rows: List[str], note: str, key: str) -> List[str]:
+    """初めの DOC_BUNDLE_SHOWN 行の後ろを、閉じた箱と「ほか N件を出す」（開くと「畳む」）にする。上限の添え書きは箱の中。"""
+    if len(rows) <= DOC_BUNDLE_SHOWN:
+        return rows + ([note] if note else [])
+    rest = len(rows) - DOC_BUNDLE_SHOWN
+    return rows[:DOC_BUNDLE_SHOWN] + [
+        "<div%s hidden>" % _attrs(("class", "more-body"), ("data-key", key))] + rows[DOC_BUNDLE_SHOWN:] + [
+        note + "</div>",
+        '<button type="button" class="more" data-action="bundle-more" aria-expanded="false"><span class="lo">ほか %s件を出す'
+        '</span><span class="lc">畳む</span></button>' % _n(rest)]
+
+
+def _is_other(item: TaskFileItem, task_dir: str, root: str) -> bool:
+    """ほかの場所の資料か（タスクのフォルダーの中でも、共通の資料でもない）。"""
+    return not within(item.path, task_dir) and not within(item.path, os.path.join(root, SHARED_DIR))
+
+
+def _place_name(item: TaskFileItem, task_dir: str, root: str, home: Optional[str]) -> str:
+    """印の束のファイル名の列：フォルダーの中ならフォルダーからの相対パス、共通の資料は shared/…、ほかは ~ のパス。"""
+    if within(item.path, task_dir):
+        return os.path.relpath(item.path, task_dir)
+    if within(item.path, os.path.join(root, SHARED_DIR)):
+        return os.path.relpath(item.path, root)
+    return _tilde(item.path, home) if home else item.path
+
+
+def _tree(d: TaskDetail, items: Sequence[TaskFileItem], stats: Dict[str, DirStat], section: str,
+          row: Callable[[TaskFileItem], str], base: str = "") -> List[str]:
+    """base（タスクのフォルダーからの相対のフォルダー）の下の items を、直下のファイル（渡された順）、フォルダーの行
+    （名前順。中は閉じた箱）の順に並べる。section は "doc" か "work"（開閉を覚える鍵の頭）。"""
+    direct: List[TaskFileItem] = []
+    groups: Dict[str, List[TaskFileItem]] = {}
+    for item in items:
+        rest = item.rel_path[len(base) + 1:] if base else item.rel_path
+        head, sep, _ = rest.partition("/")
+        if sep and head:  # 空の名前のフォルダー（/ で始まるパス）は作らず、直下に並べる
+            groups.setdefault(head, []).append(item)
+        else:
+            direct.append(item)
+    out = [row(item) for item in direct]
+    for name in sorted(groups):
+        rel = base + "/" + name if base else name
+        stat = stats.get(rel) or DirStat(len(groups[name]), None)
+        out.append(_dir_row(os.path.join(d.path, rel), rel, name, stat, section))
+        out.append("<div%s hidden>" % _attrs(("class", "dir-body"), ("data-key", section + ":" + rel)))
+        out += _tree(d, groups[name], stats, section, row, rel)
+        out.append("</div>")
+    return out
+
+
+def _dir_row(path: str, rel: str, name: str, stat: DirStat, section: str) -> str:
+    """フォルダーの行：開閉（行を押す。キーボードは中のボタン）、フォルダーの @、名前と中の数、一番新しい更新日時。
+    列は、その段のファイルの行と同じ数だけ置く（選ぶ欄・印・関わり・大きさは空ける）。"""
+    ref = at_reference(path)
+    label = "@ をコピー：%s/" % rel
+    at = _button("@", "at", ("data-action", "copy"), ("data-copy", ref), ("aria-label", label), ("title", label))
+    pin_slot = "<span></span>" if section == "doc" else ""
+    cls = "doc dc dir" if section == "doc" else "doc wk dir"
+    return ('<div class="%s" data-action="dir-toggle"><span></span>%s%s<button type="button" class="dn" '
+            'aria-expanded="false">%s/<span class="n">%s件</span></button><span></span><span class="tm">%s</span>'
+            '<span></span></div>' % (cls, at, pin_slot, _e(name), _n(stat.count), _e(_mtime(stat.newest))))
+
+
+def _file_name(text: str, tags: str = "") -> str:
+    """ファイル名の列：フォルダーの部分（狭いときに先に切る）と名前に分ける。tags は後ろに付ける印（エスケープ済み）。"""
+    folder, slash, base = text.rpartition("/")
+    head = '<span class="fd">%s</span>' % _e(folder + slash) if slash else ""
+    body = '<span class="fb">%s</span>' % _e(base) if base else ""
+    return '<span class="fn">%s%s%s</span>' % (head, body, tags)
+
+
+def _doc_row(item: TaskFileItem, name: str, home: Optional[str], *, label: Optional[str] = None, pinned: bool = False,
+             copy_col: bool = False, copy_to_task: bool = False) -> str:
+    """資料の行：選ぶ欄・@・印（☆ / ★）・種類・題・ファイル名・関わり・更新日時・大きさ（copy_col なら最後に
+    「タスクへコピー」の列。copy_to_task でない行は空ける）。name はファイル名の列の文字、label は読み上げの名前
+    （省けば name）。冒頭は題の title に入れる。見つからない資料は、選ぶ欄と @ を止め、開けなくする。"""
+    label = label or name
     ref = at_reference(item.path)
+    off = " disabled" if item.missing else ""
     pick = "<input%s%s>" % (_attrs(("type", "checkbox"), ("class", "pick"), ("data-copy", ref),
-                                   ("aria-label", "選ぶ：" + name)), " disabled" if item.missing else "")
-    title = _e(item.title)
-    if name != item.title:
-        title += '<span class="fn">%s</span>' % _e(name)
-    if item.excerpt:
-        title += '<span class="ex">%s</span>' % _e(item.excerpt)
+                                   ("aria-label", "選ぶ：" + label)), off)
+    at = _button("@", "at", ("data-action", "copy"), ("data-copy", ref), ("aria-label", "@ をコピー：" + label),
+                 ("title", "@ をコピー：" + label), disabled=item.missing)
+    verb = "印を外す" if pinned else "印を付ける"
+    pin = _button("★" if pinned else "☆", "pin", ("data-action", "task-pin"), ("data-path", item.path),
+                  ("data-pin", "false" if pinned else "true"), ("aria-pressed", "true" if pinned else "false"),
+                  ("aria-label", "%s：%s" % (verb, label)), ("title", verb))
+    tags = ""
     if item.missing:
-        title += '<span class="ex missing">見つかりません</span>'
+        tags += '<span class="tag missing">見つかりません</span>'
     if copy_to_task and item.copied:
-        title += '<span class="ex copied">コピー済み</span>'
-    pairs = [("class", "p")] + ([("data-doc", item.doc_id)] if item.doc_id is not None else [])
-    relation = _file_meta(item)
-    copy_button = ""
-    if copy_to_task:
-        attrs = [("data-action", "task-copy-doc")]
-        attrs += [("data-doc", item.doc_id)] if item.doc_id is not None else [("title", NOT_IN_LEDGER)]
-        copy_button = _button("タスクへコピー", "cp", *attrs, disabled=item.missing or item.doc_id is None)
-    return '<div class="doc">%s<span class="ty">%s</span><span%s>%s</span>%s%s%s</div>' % (
-        pick, _e(item.kind_label), _attrs(*pairs), title, relation, copy_button,
-        _button("@ コピー", "cp", ("data-action", "copy"), ("data-copy", ref), disabled=item.missing))
+        tags += '<span class="tag copied">コピー済み</span>'
+    tip = "\n".join(t for t in (item.title, _tilde(item.path, home) if home else item.path, item.excerpt) if t)
+    pairs = [("class", "p")] + ([("data-doc", item.doc_id)] if item.doc_id is not None and not item.missing else [])
+    title = '<span%s><span class="tt">%s</span>%s</span>' % (
+        _attrs(*pairs, ("title", tip)), _e(item.title), _file_name("" if name == item.title else name, tags))
+    tail = ""
+    if copy_col:
+        tail = "<span></span>"
+        if copy_to_task:
+            attrs = [("data-action", "task-copy-doc")]
+            attrs += [("data-doc", item.doc_id)] if item.doc_id is not None else [("title", NOT_IN_LEDGER)]
+            tail = _button("タスクへコピー", "cp", *attrs, disabled=item.missing or item.doc_id is None)
+    return '<div class="doc dc%s">%s%s%s<span class="ty">%s</span>%s%s%s</div>' % (
+        " cpy" if copy_col else "", pick, at, pin, _e(item.kind_label), title, _file_meta(item), tail)
 
 
 def _file_meta(item: TaskFileItem) -> str:
-    """行の右の「関わり ・ 更新日時 ・ 大きさ」。どれもなければ空。"""
-    meta = _join([_e(item.relation or ""), _e(_mtime(item.mtime)), _e(_size(item.size))])
-    return '<span class="w">%s</span>' % meta if meta else ""
+    """行の右の3つの列：関わり・更新日時・大きさ（ないものは空の列）。"""
+    return '<span class="rl">%s</span><span class="tm">%s</span><span class="sz">%s</span>' % (
+        _e(item.relation or ""), _e(_mtime(item.mtime)), _e(_size(item.size)))
 
 
-def _work_files(d: TaskDetail) -> str:
-    """作業用のファイルの束：フォルダー（./ が最初）ごとに、新しい順（並びは taskviews が決める）。ないとき、
+def _work_files(d: TaskDetail, home: Optional[str]) -> str:
+    """作業用のファイルの段：直下のファイル（新しい順）の後に、フォルダーの行（名前順、中は閉じた箱）。ないとき、
     フォルダーを読む上限で切ってもいないときは出さない。"""
     if not d.work_files and not d.folder_cut:
         return ""
     out = ['<div class="sec">作業用のファイル %s</div>' % _n(d.work_total)]
-    folder = None  # type: Optional[str]
-    for item in d.work_files:
-        here = os.path.dirname(item.rel_path)
-        if here != folder:
-            folder = here
-            out.append('<div class="fold">%s</div>' % _e(here + "/" if here else "./"))
-        out.append(_work_row(item))
+    out += _tree(d, d.work_files, d.work_dirs, "work", lambda item: _work_row(item, home))
     if d.work_total > len(d.work_files):
         out.append('<div class="listnote">新しい順に%s件まで並べています（ほか %s件）</div>'
                    % (_n(WORK_FILES_LIMIT), _n(d.work_total - len(d.work_files))))
@@ -435,16 +525,17 @@ def _work_files(d: TaskDetail) -> str:
     return "".join(out)
 
 
-def _work_row(item: TaskFileItem) -> str:
-    """作業用のファイルの行：選ぶ欄・拡張子・名前（台帳の資料なら押すと開く）・関わりと更新日時と大きさ・@ コピー。"""
+def _work_row(item: TaskFileItem, home: Optional[str]) -> str:
+    """作業用のファイルの行：選ぶ欄・@・拡張子・名前（台帳の資料なら押すと開く）・関わり・更新日時・大きさ。"""
     ref = at_reference(item.path)
     name = os.path.basename(item.path)
-    pick = "<input%s>" % _attrs(("type", "checkbox"), ("class", "pick"), ("data-copy", ref),
-                                ("aria-label", "選ぶ：" + name))
+    pick = "<input%s>" % _attrs(("type", "checkbox"), ("class", "pick"), ("data-copy", ref), ("aria-label", "選ぶ：" + name))
+    at = _button("@", "at", ("data-action", "copy"), ("data-copy", ref), ("aria-label", "@ をコピー：" + name),
+                 ("title", "@ をコピー：" + name))
     pairs = [("class", "p")] + ([("data-doc", item.doc_id)] if item.doc_id is not None else [])  # type: List[Attr]
-    return '<div class="doc">%s<span class="ty">%s</span><span%s>%s</span>%s%s</div>' % (
-        pick, _e(item.ext.lstrip(".").upper()), _attrs(*pairs), _e(name), _file_meta(item),
-        _button("@ コピー", "cp", ("data-action", "copy"), ("data-copy", ref)))
+    pairs.append(("title", _tilde(item.path, home) if home else item.path))
+    return '<div class="doc wk">%s%s<span class="ty">%s</span><span%s>%s</span>%s</div>' % (
+        pick, at, _e(item.ext.lstrip(".").upper()), _attrs(*pairs), _file_name(name), _file_meta(item))
 
 
 def _sessions(items: List[TaskSessionItem]) -> str:

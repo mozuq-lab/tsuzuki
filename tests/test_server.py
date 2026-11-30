@@ -1520,7 +1520,7 @@ class TaskServerTest(ServerCase):
         self.assertEqual(self.text(self.md_path), "# 計画\n\n引き継ぎの**本文**")  # 元は変わらない
         card = self.frag("/frag/task/" + task)
         folder = card[card.index("このタスクのフォルダー"):card.index("ほかの場所の資料")]
-        self.assertIn('<span class="fn">plan.md</span>', folder)
+        self.assertIn('<span class="fb">plan.md</span>', folder)
         self.assertIn("コピー済み", card[card.index("ほかの場所の資料"):])
         # もう一度コピーすると、上書きせずに plan-2.md にする
         again = self.action("/api/task-copy-doc", {"task": task, "doc_id": self.md_doc}).json()
