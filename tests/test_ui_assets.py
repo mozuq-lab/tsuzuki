@@ -25,7 +25,7 @@ MAKE_DEMO = ROOT / "scripts" / "make_demo.py"
 ACTIONS = {"resume", "copy", "conversation", "card", "hit", "children", "orphans", "open-doc", "open-place", "docs",
            "fold", "read-more", "task-stage", "task-waiting", "task-settings", "copy-picked", "task-unlink", "task-conversation",
            "new-task", "task-open", "task-link", "task-trash", "task-copy-doc", "form-cancel", "ticket-url-edit",
-           "tasks-root-edit", "tasks-readme", "task-prep", "open-task"}
+           "tasks-root-edit", "tasks-readme", "task-prep", "open-task", "dir-toggle", "bundle-more", "task-pin"}
 # URL の # に残す状態の鍵（qdays・role・order は検索の期間・発言者・並び順。task と status はタスクの選択と状況）
 HASH_KEYS = ["v", "p", "s", "q", "i", "t", "c", "d", "k", "days", "h", "qdays", "role", "order", "task", "status",
              "cq"]
@@ -686,6 +686,59 @@ class TaskViewAssetsTest(unittest.TestCase):
         css = _asset("app.css")
         for cls in sorted(classes):
             self.assertRegex(css, r"\.%s(?![\w-])" % re.escape(cls), "app.css に .%s の見た目がない" % cls)
+
+
+    def test_script_pins_documents(self):
+        js = _asset("app.js")
+        self.assertIn('"task-pin": (button) => pinDoc(button)', js)
+        pin = _function(js, "pinDoc")
+        self.assertIn('sendTask("/api/task-pin"', pin)
+        self.assertIn("path: button.dataset.path", pin)
+        self.assertIn('pin: button.dataset.pin === "true"', pin)
+        self.assertIn('.closest(".task-card")', pin)
+
+    def test_script_opens_folders_and_keeps_them_open(self):
+        js = _asset("app.js")
+        self.assertIn('"dir-toggle": (row) => toggleDir(row)', js)
+        self.assertIn('"bundle-more": (button) => toggleMore(button)', js)
+        self.assertIn('const OPEN_KEY = "tsuzuki-open";', js)
+        for name in ("toggleDir", "toggleMore"):
+            body = _function(js, name)
+            self.assertIn(".hidden", body, name)
+            self.assertIn("aria-expanded", body, name)
+            self.assertIn("saveOpen(", body, name)
+        # 開いた箱は、タスクごとに覚える。保存が使えなくても動く
+        for name in ("readOpen", "writeOpen"):
+            body = _function(js, name)
+            self.assertIn("localStorage", body, name)
+            self.assertIn("try {", body, name)
+        self.assertIn("OPEN_TASKS_MAX", _function(js, "writeOpen"))
+        self.assertIn("dataset.task", _function(js, "saveOpen"))
+        self.assertIn("dataset.task", _function(js, "restoreOpen"))
+        # カードを入れ替えたら、見ていた所へ戻す前（afterSwap の前）に開き直す
+        load = js[js.index("function load(name, url, force)"):js.index("function failPane")]
+        self.assertLess(load.index("pane.node.innerHTML = text"), load.index("restoreOpen()"))
+        self.assertLess(load.index("restoreOpen()"), load.index("afterSwap[name]"))
+
+    def test_file_rows_are_a_grid_with_a_hover(self):
+        css = _asset("app.css")
+        self.assertIn("display: grid", _rule(css, ".task-card .doc"))
+        self.assertIn("grid-template-columns", _rule(css, ".task-card .doc.dc"))
+        self.assertIn("grid-template-columns", _rule(css, ".task-card .doc.wk"))
+        self.assertIn("grid-template-columns", _rule(css, ".task-card .doc.dc.cpy"))
+        self.assertIn("background", _rule(css, ".task-card .doc:hover"))
+        self.assertIn("display: contents", _rule(css, ".task-card .doc .p"))
+        self.assertIn("text-overflow: ellipsis", _rule(css, ".task-card .doc .tt"))
+        self.assertIn("padding-left", _rule(css, ".task-card .dir-body"))
+        # 狭いカードでは、ファイル名を題の下の行に落とす
+        self.assertIn("container-type: inline-size", _rule(css, ".task-card"))
+        narrow = re.search(r"@container \(max-width: \d+px\) \{\n(.*?)\n\}", css, re.S)
+        self.assertIsNotNone(narrow, "狭いカードの @container がない")
+        self.assertRegex(narrow.group(1), r"\.task-card \.doc\.dc \.fn \{[^}]*grid-row: 2")
+        # 開閉の印と、「ほか N件を出す」と「畳む」の切り替えは aria-expanded で
+        self.assertRegex(css, r'\.dn\[aria-expanded="true"\]::before \{[^}]*content: "▾"')
+        self.assertRegex(css, r'\.more\[aria-expanded="true"\] \.lo')
+        self.assertRegex(css, r'\.more\[aria-expanded="false"\] \.lc')
 
 
 class SmallFixesAssetsTest(unittest.TestCase):

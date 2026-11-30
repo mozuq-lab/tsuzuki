@@ -438,6 +438,8 @@ function load(name, url, force) {
       if (typing) restoreConversationBox(typing);
       const prep = prepOpen ? pane.node.querySelector("details.prep") : null;
       if (prep) prep.open = true; // 開いていた「Claude で使う準備」は、取り直しの入れ替えでも開いたままにする
+      // タスクのカードの開いていたフォルダーを開き直す（見ていた所へ戻す afterSwap の前に、高さをそろえる）
+      if (name === "detail") restoreOpen();
       afterSwap[name](Boolean(force));
       return true;
     } catch (error) {
@@ -906,6 +908,9 @@ const ACTIONS = {
   "task-copy-doc": (button) => sendTask("/api/task-copy-doc", { task: button.closest(".task-card").dataset.task,
     doc_id: Number(button.dataset.doc) }),
   "copy-picked": (button) => copyPicked(button),
+  "task-pin": (button) => pinDoc(button),
+  "dir-toggle": (row) => toggleDir(row),
+  "bundle-more": (button) => toggleMore(button),
   "new-task": () => openNewTask(),
   // セッションのカードと検索・資料の行から
   "task-open": (button) => openTask(button.dataset.task),
@@ -1762,6 +1767,85 @@ function copyPicked(button) {
   const refs = Array.from(card.querySelectorAll("input.pick:checked"), (box) => box.dataset.copy).filter(Boolean);
   if (refs.length) copyText(refs.join(" "));
   else toast("コピーするファイルにチェックを入れてください");
+}
+
+// ☆ / ★：資料に印を付ける・外す（台帳だけに書く）。書けたら、カードを取り直す（印の束が上に出る）
+function pinDoc(button) {
+  const card = button.closest(".task-card");
+  if (!card) return;
+  sendTask("/api/task-pin", { task: card.dataset.task, path: button.dataset.path, pin: button.dataset.pin === "true" });
+}
+
+// タスクのカードのファイルの一覧の開閉：フォルダーの行（押すと直後の箱を開閉する）と、共通の資料・ほかの場所の資料の
+// 「ほか N件を出す」（直前の箱を開閉する）。開いた箱の data-key を、タスクごとに localStorage に覚え、カードを入れ替えた
+// ときに開き直す。保存が使えなくても、この画面の間は開いたまま（覚えないだけ）
+const OPEN_KEY = "tsuzuki-open";
+const OPEN_TASKS_MAX = 100; // 覚えるタスクの数（最後に開閉したタスクから）
+
+function toggleDir(row) {
+  const body = row.nextElementSibling;
+  if (!body || !body.classList.contains("dir-body")) return;
+  body.hidden = !body.hidden;
+  const button = row.querySelector(".dn");
+  if (button) button.setAttribute("aria-expanded", String(!body.hidden));
+  saveOpen(row.closest(".task-card"));
+}
+
+function toggleMore(button) {
+  const body = button.previousElementSibling;
+  if (!body || !body.classList.contains("more-body")) return;
+  body.hidden = !body.hidden;
+  button.setAttribute("aria-expanded", String(!body.hidden));
+  saveOpen(button.closest(".task-card"));
+}
+
+// { タスクの名前: [開いた箱の data-key, …] }。読めなければ空
+function readOpen() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(OPEN_KEY) || "{}");
+    return saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {};
+  } catch (error) {
+    return {};
+  }
+}
+
+// 古いタスク（前のほう）から OPEN_TASKS_MAX を超えた分を忘れて書く
+function writeOpen(all) {
+  const names = Object.keys(all);
+  for (const name of names.slice(0, Math.max(0, names.length - OPEN_TASKS_MAX))) delete all[name];
+  try {
+    localStorage.setItem(OPEN_KEY, JSON.stringify(all));
+  } catch (error) {
+    // 保存できなくても、この画面の間は開いたまま
+  }
+}
+
+// カードの開いている箱を覚える。消してから足すので、最後に開閉したタスクが後ろに来る。開いた箱がなければ忘れる
+function saveOpen(card) {
+  if (!card || !card.dataset.task) return;
+  const keys = Array.from(card.querySelectorAll(".dir-body:not([hidden]), .more-body:not([hidden])"),
+    (body) => body.dataset.key);
+  const all = readOpen();
+  delete all[card.dataset.task];
+  if (keys.length) all[card.dataset.task] = keys;
+  writeOpen(all);
+}
+
+// 入れ替えたカードで、覚えていた箱を開き直す（外の箱が閉じていれば、中の箱は開いたまま隠れている）
+function restoreOpen() {
+  const card = ui.detail.querySelector(".task-card");
+  if (!card || !card.dataset.task) return;
+  const keys = readOpen()[card.dataset.task];
+  if (!Array.isArray(keys) || !keys.length) return;
+  const wanted = new Set(keys);
+  for (const body of card.querySelectorAll(".dir-body, .more-body")) {
+    if (!wanted.has(body.dataset.key)) continue;
+    body.hidden = false;
+    const toggle = body.classList.contains("dir-body")
+      ? body.previousElementSibling && body.previousElementSibling.querySelector(".dn")
+      : body.nextElementSibling;
+    if (toggle) toggle.setAttribute("aria-expanded", "true");
+  }
 }
 
 // 「新しい会話」：task.md を添えて会話を始める。コピーなら、返ったコマンドをコピーする。続けて押しても、
