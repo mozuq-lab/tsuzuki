@@ -6,8 +6,9 @@ import time
 import unittest
 from pathlib import Path
 
-from tsuzuki.taskviews import (list_tasks, open_task_choices, origin_web_base, session_tasks, task_counts,
-                              task_detail, task_lines, ticket_links)
+from tsuzuki.taskpins import add_pin
+from tsuzuki.taskviews import (DirStat, list_tasks, open_task_choices, origin_web_base, session_tasks, task_counts,
+                              task_detail, task_doc_paths, task_lines, ticket_links)
 from tests.fixtures import allow_system_tmp, make_ledger
 
 HOME = "/Users/me"
@@ -348,6 +349,101 @@ class TaskViewsTest(unittest.TestCase):
         self.assertEqual(d.other_docs[0].path, "/r/docs/o52.md")
         self.assertEqual(d.other_docs[-1].path, "/r/docs/o03.md")
         self.assertEqual(d.shared_docs[0].path, "%s/shared/notes-50.md" % self.root)
+
+    def pin(self, task, task_dir, path, at):
+        add_pin(self.conn, task, task_dir, path, now_iso=at)
+
+    def test_pinned_documents_move_to_their_own_bundle(self):
+        with allow_system_tmp():
+            d = self.add_task("a")
+            os.makedirs(d + "/sub")
+            for name in ("task.md", "research-a.md", "sub/notes-b.md", "sub/notes-c.md"):
+                Path(d, name).write_text("x")
+            self.link("a", "s1", "cwd", "confirmed")
+            for i in range(3):
+                self.add_doc("/r/docs/o%d.md" % i, "readme", "外の資料 %d" % i)
+                self.add_doc_link("s1", "/r/docs/o%d.md" % i, "read", ts="2026-11-21T0%d:00:00Z" % i)
+            self.pin("a", d, d + "/sub/notes-b.md", "2026-12-01T00:00:03Z")
+            self.pin("a", d, "/r/docs/o1.md", "2026-12-01T00:00:01Z")
+            self.pin("a", d, d + "/research-a.md", "2026-12-01T00:00:02Z")
+            d_ = self.detail("a")
+        # 付けた順に、印の束へ動く。元の束からは消え、数も減る
+        self.assertEqual([f.path for f in d_.pinned], ["/r/docs/o1.md", d + "/research-a.md", d + "/sub/notes-b.md"])
+        self.assertEqual([f.rel_path for f in d_.folder_files], ["task.md", "sub/notes-c.md"])
+        self.assertEqual([f.path for f in d_.other_docs], ["/r/docs/o2.md", "/r/docs/o0.md"])
+        self.assertEqual(d_.other_total, 2)
+        self.assertEqual(d_.doc_dirs["sub"].count, 1)
+        # 印の束でも、元の束と同じ中身（関わり、種類、フォルダーからの相対パス）
+        self.assertEqual((d_.pinned[0].relation, d_.pinned[0].title), ("読んだ", "外の資料 1"))
+        self.assertEqual((d_.pinned[2].rel_path, d_.pinned[2].kind_label), ("sub/notes-b.md", "メモ"))
+
+    def test_pins_outside_the_list_stay(self):
+        with allow_system_tmp():
+            d = self.add_task("a")
+            Path(d, "task.md").write_text("x")
+            outside = self.root + "/outside"
+            os.makedirs(outside)
+            Path(outside, "kept.md").write_text("abc")
+            Path(d, "kept.md").write_text("xyz")  # 同じ名前で同じ大きさ（コピー済み）
+            self.add_doc(outside + "/kept.md", "readme", "残る資料")
+            # 会話を外したので一覧にない資料と、消えた資料
+            self.pin("a", d, outside + "/kept.md", "t1")
+            self.pin("a", d, d + "/gone.md", "t2")
+            self.pin("a", d, "/r/gone.md", "t3")
+            d_ = self.detail("a")
+        kept, gone_in, gone_out = d_.pinned
+        self.assertEqual((kept.title, kept.missing, kept.relation, kept.copied, kept.size),
+                         ("残る資料", False, None, True, 3))
+        self.assertEqual((gone_in.rel_path, gone_in.missing), ("gone.md", True))
+        self.assertEqual((gone_out.path, gone_out.missing, gone_out.mtime), ("/r/gone.md", True, None))
+
+    def test_dir_stats_count_nested_files(self):
+        with allow_system_tmp():
+            d = self.add_task("a")
+            for rel, when in (("task.md", 10), ("a/x.md", 100), ("a/b/y.md", 300), ("a/b/z.sql", 200),
+                              ("c/w.json", 50)):
+                os.makedirs(os.path.dirname(os.path.join(d, rel)), exist_ok=True)
+                Path(d, rel).write_text("x")
+                os.utime(os.path.join(d, rel), (when, when))
+            d_ = self.detail("a")
+        self.assertEqual(d_.doc_dirs, {"a": DirStat(2, 300.0), "a/b": DirStat(1, 300.0)})
+        self.assertEqual(d_.work_dirs, {"a": DirStat(1, 200.0), "a/b": DirStat(1, 200.0), "c": DirStat(1, 50.0)})
+
+    def test_work_dir_counts_are_before_the_cap(self):
+        with allow_system_tmp():
+            d = self.add_task("a")
+            os.makedirs(d + "/out")
+            for i in range(320):
+                path = os.path.join(d, "out", "r%03d.json" % i)
+                Path(path).write_text("x")
+                os.utime(path, (i, i))
+            d_ = self.detail("a")
+        self.assertEqual(len(d_.work_files), 300)
+        self.assertEqual(d_.work_dirs["out"], DirStat(320, 319.0))
+
+    def test_task_doc_paths_covers_every_bundle(self):
+        with allow_system_tmp():
+            d = self.add_task("a")
+            os.makedirs(self.root + "/shared")
+            for name in ("task.md", "research-a.md", "check.sql"):
+                Path(d, name).write_text("x")
+            self.link("a", "s1", "cwd", "confirmed")
+            for i in range(55):
+                path = "%s/shared/notes-%02d.md" % (self.root, i)
+                Path(path).write_text("x")
+                self.add_doc(path, "notes")
+                self.add_doc_link("s1", path, "read")
+            self.add_doc("/r/docs/api.md", "readme")
+            self.add_doc_link("s1", "/r/docs/api.md", "read")
+            self.pin("a", d, d + "/research-a.md", "t1")
+            found = task_doc_paths(self.conn, "a", home=HOME, exclude_dirs=[])
+        self.assertIn(d + "/research-a.md", found)  # 印を付けた資料も入る
+        self.assertIn(d + "/task.md", found)
+        self.assertIn(self.root + "/shared/notes-54.md", found)  # 50件で切る前
+        self.assertIn("/r/docs/api.md", found)
+        self.assertNotIn(d + "/check.sql", found)  # 作業用のファイルは入らない
+        self.assertEqual(len(found), 2 + 55 + 1)
+        self.assertEqual(task_doc_paths(self.conn, "nope", home=HOME, exclude_dirs=[]), set())
 
     def test_sessions_fold_headless_children(self):
         self.add_task("a")
