@@ -4,7 +4,7 @@ import sqlite3
 from pathlib import Path
 from typing import List, Optional
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 LEDGER_FILENAME = "ledger.db"
 
 _TABLES = """
@@ -66,6 +66,8 @@ CREATE TABLE IF NOT EXISTS task_sessions (task TEXT NOT NULL, session_id TEXT NO
 CREATE TABLE IF NOT EXISTS task_overrides (task TEXT NOT NULL, session_id TEXT NOT NULL,
   action TEXT NOT NULL,
   at TEXT NOT NULL, PRIMARY KEY (task, session_id));
+CREATE TABLE IF NOT EXISTS task_pins (task TEXT NOT NULL, path TEXT NOT NULL,
+  at TEXT NOT NULL, PRIMARY KEY (task, path));
 CREATE INDEX IF NOT EXISTS task_sessions_session ON task_sessions(session_id);
 CREATE INDEX IF NOT EXISTS messages_session_seq ON messages(session_id, seq);
 CREATE INDEX IF NOT EXISTS messages_ts ON messages(ts);
@@ -171,8 +173,8 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
         if trigram:
             for name, table, rowid, cols in _FTS:
                 _create_fts(conn, name, table, rowid, cols)
-        # 版2から版4は表と列を足すだけ（タスクの置き場所は新しい機能なので、読み直す記録はない）
-        if old_version is not None and old_version not in (str(SCHEMA_VERSION), "3", "2"):
+        # 版2から版5は表と列を足すだけ（タスクの置き場所は新しい機能なので、読み直す記録はない）
+        if old_version is not None and old_version not in (str(SCHEMA_VERSION), "4", "3", "2"):
             set_meta(conn, REREAD_KEY, "1")
         set_meta(conn, "schema_version", str(SCHEMA_VERSION))
         set_meta(conn, "fts", "trigram" if trigram else "none")

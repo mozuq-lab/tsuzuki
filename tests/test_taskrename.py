@@ -47,6 +47,19 @@ class TaskRenameTest(unittest.TestCase):
                                 ("s3", "/t/2026-11-19-serch-2/a.md", "created")])
         self.assertEqual(rewrite_doc_links(self.conn), 0)  # 2回目は何もしない
 
+    def test_rewrite_doc_links_moves_absolute_pins_too(self):
+        # ほかのタスクの資料を指す印（絶対パス）も今のパスへ。相対パスの印と数は変えない
+        self.add_task("2026-11-19-search", "/t/2026-11-19-search", former='["2026-11-19-serch"]')
+        with self.conn:
+            for task, path in (("b", "/t/2026-11-19-serch/a.md"), ("c", "/t/2026-11-19-serch/a.md"),
+                               ("c", "/t/2026-11-19-search/a.md"), ("b", "notes/2026-11-19-serch/x.md"),
+                               ("b", "/t/2026-11-19-serch-2/a.md")):
+                self.conn.execute("INSERT INTO task_pins(task, path, at) VALUES (?, ?, 't')", (task, path))
+        self.assertEqual(rewrite_doc_links(self.conn), 0)  # 数えるのは会話の記録の行だけ
+        rows = sorted(tuple(r) for r in self.conn.execute("SELECT task, path FROM task_pins"))
+        self.assertEqual(rows, [("b", "/t/2026-11-19-search/a.md"), ("b", "/t/2026-11-19-serch-2/a.md"),
+                                ("b", "notes/2026-11-19-serch/x.md"), ("c", "/t/2026-11-19-search/a.md")])
+
 
 if __name__ == "__main__":
     unittest.main()

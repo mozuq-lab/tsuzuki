@@ -10,7 +10,7 @@ from tsuzuki.config import Config
 from tsuzuki.indexer import _Places, update
 from tsuzuki.privacy import PRIVACY_HINT
 from tsuzuki.store import get_meta
-from tsuzuki.taskindex import move_task, refresh_task, sync_tasks
+from tsuzuki.taskindex import forget_task, move_task, refresh_task, sync_tasks
 from tests.fixtures import FakeClaude, allow_system_tmp, count, make_ledger, write_file
 from tests.test_tasks import SAMPLE
 
@@ -99,6 +99,29 @@ class TaskIndexTest(unittest.TestCase):
         self.assertEqual([r[0] for r in self.conn.execute("SELECT name FROM tasks")], ["2026-11-20-login"])
         paths = [r[0] for r in self.conn.execute("SELECT path FROM documents")]
         self.assertFalse([p for p in paths if "2026-11-21-csv" in p])
+
+    def test_pins_follow_the_task_like_overrides(self):
+        self.sync()
+        with self.conn:
+            for task, path in (("2026-11-21-csv", "a.md"), ("2026-11-21-csv", "/r/x.md"), ("2026-11-21-tsv", "a.md"),
+                               ("2026-11-20-login", "research-a.md")):
+                self.conn.execute("INSERT INTO task_pins VALUES (?, ?, 'x')", (task, path))
+        self.conn.execute("UPDATE task_pins SET at = 'old' WHERE task = '2026-11-21-tsv'")
+        self.conn.commit()
+        old = self.root + "/2026-11-21-csv"
+        os.rename(old, self.root + "/2026-11-21-tsv")
+        move_task(self.conn, "2026-11-21-csv", "2026-11-21-tsv", old)
+        # 新しい名前に前からあった同じ組の印は、名前を変えたタスクの印で置き換える
+        self.assertEqual(sorted(tuple(r) for r in self.conn.execute("SELECT task, path, at FROM task_pins")),
+                         [("2026-11-20-login", "research-a.md", "x"), ("2026-11-21-tsv", "/r/x.md", "x"),
+                          ("2026-11-21-tsv", "a.md", "x")])
+        # フォルダーが見えなくなった回は残し（戻れば元に戻る）、ゴミ箱へ動かしたら消す
+        shutil.rmtree(self.root + "/2026-11-21-tsv")
+        self.sync()
+        self.assertEqual(count(self.conn, "task_pins"), 3)
+        forget_task(self.conn, "2026-11-21-tsv", self.root + "/2026-11-21-tsv")
+        self.assertEqual([tuple(r) for r in self.conn.execute("SELECT task, path FROM task_pins")],
+                         [("2026-11-20-login", "research-a.md")])
 
     def test_move_task_carries_overrides_and_drops_the_old_rows(self):
         self.sync()

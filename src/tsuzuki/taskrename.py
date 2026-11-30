@@ -45,7 +45,8 @@ def current_path(path: str, folders: Dict[str, str]) -> Optional[str]:
 
 def rewrite_doc_links(conn: sqlite3.Connection) -> int:
     """doc_links.path のうち前のフォルダーの中の物を今のパスに書き換え、前のパスから動かした行の数
-    （書き換えた行と、同じ鍵 (session_id, path, rel) が今のパスにもあって消した古い行）を返す。"""
+    （書き換えた行と、同じ鍵 (session_id, path, rel) が今のパスにもあって消した古い行）を返す。
+    ほかのタスクの資料を指す印（task_pins の絶対パス）も同じく書き換える（数には入れない）。"""
     folders = former_folders(conn)
     moved = 0
     with conn:
@@ -58,4 +59,8 @@ def rewrite_doc_links(conn: sqlite3.Connection) -> int:
                                (new, len(old) + 1) + args)
             moved += cur.rowcount
             moved += conn.execute("DELETE FROM doc_links WHERE " + where, args).rowcount
+            # 印の相対パスは / で始まらないので、絶対パスの印だけが当たる
+            conn.execute("UPDATE OR IGNORE task_pins SET path = ? || substr(path, ?) WHERE " + where,
+                         (new, len(old) + 1) + args)
+            conn.execute("DELETE FROM task_pins WHERE " + where, args)
     return moved
