@@ -1527,6 +1527,50 @@ class TaskServerTest(ServerCase):
         self.assertEqual(again["message"], server.COPIED % "plan-2.md")
         self.assertTrue(os.path.isfile(os.path.join(self.tasks_root, task, "plan-2.md")))
 
+    def pins(self):
+        with self.app.connect() as conn:
+            return sorted(tuple(r) for r in conn.execute("SELECT task, path FROM task_pins"))
+
+    def test_task_pin(self):
+        task = "2026-11-20-a"
+        shared = os.path.join(self.tasks_root, "shared", "notes-team.md")
+        self.action("/api/task-link", {"task": task, "session_id": S1, "action": "add"})
+        for path in (self.task_md, self.md_path):  # フォルダーの資料と、ほかの場所の資料
+            answer = self.action("/api/task-pin", {"task": task, "path": path, "pin": True}).json()
+            self.assertEqual(answer, {"ok": True, "needs_confirm": False, "message": server.PIN_SET[True]})
+        again = self.action("/api/task-pin", {"task": task, "path": self.task_md, "pin": "true"}).json()
+        self.assertTrue(again["ok"])  # もう付いていても成功。画面の data-* の "true" も受ける
+        self.assertEqual(self.pins(), [(task, self.md_path), (task, "task.md")])
+        off = self.action("/api/task-pin", {"task": task, "path": self.task_md, "pin": False}).json()
+        self.assertEqual(off, {"ok": True, "needs_confirm": False, "message": server.PIN_SET[False]})
+        self.assertEqual(self.pins(), [(task, self.md_path)])
+        # 共通の資料は、タスクの会話が触れていなければ、このタスクの資料ではない
+        self.assertFalse(self.action("/api/task-pin", {"task": task, "path": shared, "pin": True}).json()["ok"])
+
+    def test_task_pin_refusals(self):
+        task = "2026-11-20-a"
+        sql = os.path.join(self.tasks_root, task, "check.sql")
+        write_file(sql, "select 1;")
+        not_doc = {"ok": False, "needs_confirm": False, "message": server.NOT_TASK_DOC}
+        for path in ("/etc/hosts", sql, os.path.join(self.tasks_root, task, "..", task, "task.md"), ""):
+            with self.subTest(path=path):
+                self.assertEqual(self.action("/api/task-pin", {"task": task, "path": path, "pin": True}).json(), not_doc)
+        self.assertEqual(self.action("/api/task-pin", {"task": "nope", "path": self.task_md, "pin": True}).json(),
+                         {"ok": False, "needs_confirm": False, "message": server.UNKNOWN_TASK})
+        for body in ({"task": task, "path": self.task_md, "pin": "x"}, {"task": task, "path": 1, "pin": True},
+                     {"task": task, "path": self.task_md}):
+            with self.subTest(body=body):
+                self.assertEqual(self.action("/api/task-pin", body).status, 400)
+        self.assertEqual(self.post("/api/task-pin", {"task": task, "path": self.task_md, "pin": True}, cookie=True,
+                                   origin=self.origin).status, 403)  # CSRF なし
+        self.assertEqual(self.pins(), [])
+        # 外すのは、一覧にないパスでもできる（消えたファイルの印を外すため）
+        with self.app.connect() as conn, conn:
+            conn.execute("INSERT INTO task_pins VALUES (?, '/gone/x.md', 't')", (task,))
+        off = self.action("/api/task-pin", {"task": task, "path": "/gone/x.md", "pin": False}).json()
+        self.assertTrue(off["ok"])
+        self.assertEqual(self.pins(), [])
+
     def test_task_copy_doc_refusals(self):
         task = "2026-11-20-a"
         unknown = {"ok": False, "needs_confirm": False, "message": server.UNKNOWN_DOC}

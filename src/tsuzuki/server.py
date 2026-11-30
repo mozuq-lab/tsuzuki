@@ -51,6 +51,7 @@ from tsuzuki.store import LEDGER_FILENAME, get_meta, open_ledger, set_meta
 from tsuzuki.taskindex import ROOT_KEY, forget_task, move_task, refresh_task, reset_task_index
 from tsuzuki.tasklinks import link_tasks, set_override
 from tsuzuki.taskprep import TaskPrepError
+from tsuzuki.taskpins import add_pin, remove_pin
 from tsuzuki.taskrename import current_path, rewrite_doc_links
 from tsuzuki.taskstart import start_dir
 from tsuzuki.tasks import SHARED_DIR, TASK_MD, is_task_dir_name, parse_task_md, stage_label, task_title, within
@@ -158,6 +159,8 @@ TASKS_ROOT_MISSING = ("今の置き場所のタスク %d件は、新しい置き
                       "手で足した・外した結び付けの記録は残るので、フォルダーを新しい置き場所に移せば元に戻ります。続けますか？")
 TICKET_URL_RESET = "チケットのリンク先を、リポジトリの Issue に戻しました"
 LINK_SET = {"add": "タスクに足しました", "remove": "タスクから外しました"}
+PIN_SET = {True: "印を付けました", False: "印を外しました"}
+NOT_TASK_DOC = "このタスクの資料ではありません"
 TASK_STATUSES = ("open", "done", "all")  # 一覧と左の状況の絞り込み（空は open）
 # http.server が自分で返す誤り（壊れた要求、知らない方法など）の文
 _HTTP_ERRORS = {400: "要求の形が正しくありません", 414: "要求が長すぎます", 431: "要求の見出しが大きすぎます",
@@ -1388,6 +1391,30 @@ def _api_task_trash(app: App, data: Dict[str, Any]) -> Dict[str, Any]:
     return _task_done(TRASHED % root)
 
 
+def _api_task_pin(app: App, data: Dict[str, Any]) -> Dict[str, Any]:
+    """資料に印を付ける（pin）・外す。印は台帳だけに書く（ファイルは変わらないので、タスクの読み直しはいらない）。
+    付けるのは、サーバーが作り直したそのタスクの資料の一覧（上限で切る前）にあるパスだけ。外すのは一覧を見ない
+    （消えたファイルの印も外せるように）。"""
+    task, path, pin = _task_text(data, "task"), _task_text(data, "path"), _task_flag(data, "pin")
+    cfg = app.cfg
+    with update_lock(app.ledger_dir), app.connect() as conn:
+        if app.tasks_root is None:
+            return _task_failed(NO_TASKS_ROOT)
+        folder = _task_folder(conn, task)
+        if folder is None:
+            return _task_failed(UNKNOWN_TASK)
+        if not pin:
+            remove_pin(conn, task, folder, path)
+            return _task_done(PIN_SET[False])
+        docs = taskviews.task_doc_paths(conn, task, home=app.home, exclude_dirs=cfg.doc_scan.exclude_dirs,
+                                        max_depth=cfg.doc_scan.max_depth, doc_extensions=cfg.doc_extensions,
+                                        max_files=cfg.doc_scan.max_files)
+        if path not in docs:
+            return _task_failed(NOT_TASK_DOC)
+        add_pin(conn, task, folder, path, now_iso=iso_utc(time.time()))
+    return _task_done(PIN_SET[True])
+
+
 def _api_task_copy_doc(app: App, data: Dict[str, Any]) -> Dict[str, Any]:
     """台帳にある資料を、タスクのフォルダーへコピーする（元は動かさない）。コピーしたら、タスクを読み直す。"""
     task, doc_id = _task_text(data, "task"), _id_field(data, "doc_id")
@@ -1515,7 +1542,7 @@ _ACTIONS = {"/api/resume": _api_resume, "/api/open": _api_open, "/api/open-place
             "/api/tasks-root": _api_tasks_root, "/api/tasks-readme": _api_tasks_readme,
             "/api/task-prep": _api_task_prep,
             "/api/task-conversation": _api_task_conversation, "/api/task-trash": _api_task_trash,
-            "/api/task-copy-doc": _api_task_copy_doc,
+            "/api/task-copy-doc": _api_task_copy_doc, "/api/task-pin": _api_task_pin,
             }  # type: Dict[str, Callable[[App, Dict[str, Any]], Dict[str, Any]]]
 
 
