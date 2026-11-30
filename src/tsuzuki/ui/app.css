@@ -796,14 +796,14 @@ mark.cur { background: var(--mark-current); box-shadow: 0 0 0 1px var(--accent);
 .task-card .foot { display: flex; justify-content: flex-end; gap: .5rem; margin-top: .9rem; padding-top: .6rem; border-top: 1px solid var(--border); }
 .task-card .link > .more { margin-left: auto; }  /* 会話の行の「外す」は右の端に */
 
-/* 中くらいのカード（アプリの既定の窓 1280px など）：大きさの列を省き、1行のまま題とファイル名に幅を回す */
+/* 中くらいのカード（アプリの既定の窓 1280px など）：資料の行は大きさの列を省き、1行のまま題とファイル名に幅を回す
+   （作業用のファイルの行は、名前に幅が残るので大きさも出す） */
 @container (max-width: 759.98px) {
-  .task-card .doc .sz { display: none; }
+  .task-card .doc.dc .sz { display: none; }
   .task-card .doc.dc { grid-template-columns: 14px 1.5rem 1.1rem 4.4rem minmax(0, 1fr) minmax(0, 1fr) 2.4rem 6rem; }
   .task-card .doc.dc.cpy {
     grid-template-columns: 14px 1.5rem 1.1rem 4.4rem minmax(0, 1fr) minmax(0, 1fr) 2.4rem 6rem 6.6rem;
   }
-  .task-card .doc.wk { grid-template-columns: 14px 1.5rem 3.2rem minmax(0, 1fr) 2.4rem 6rem; }
 }
 
 /* 狭いカード：資料の行を2行にする。1行目は種類と題（題は更新日時の列まで使う。ほかの場所の資料は、右に
@@ -811,6 +811,7 @@ mark.cur { background: var(--mark-current); box-shadow: 0 0 0 1px var(--accent);
 @container (max-width: 599.98px) {
   .task-card .doc { padding: .2rem .3rem; }
   .task-card .doc .rl { display: none; }
+  .task-card .doc .sz { display: none; }
   .task-card .doc.dc { grid-template-columns: 14px 1.5rem 1.1rem 4.2rem minmax(0, 1fr) 6rem; }
   .task-card .doc.dc.cpy { grid-template-columns: 14px 1.5rem 1.1rem 4.2rem minmax(0, 1fr) 6.6rem; }
   .task-card .doc.dc .tt { grid-column: 5 / 7; }

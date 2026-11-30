@@ -736,7 +736,9 @@ class TaskViewAssetsTest(unittest.TestCase):
         self.assertIn("container-type: inline-size", _rule(css, ".task-card"))
         middle = re.search(r"@container \(max-width: 759\.98px\) \{\n(.*?)\n\}", css, re.S)
         self.assertIsNotNone(middle, "中くらいのカードの @container がない")
-        self.assertRegex(middle.group(1), r"\.task-card \.doc \.sz \{ display: none; \}")
+        # 大きさを省くのは資料の行だけ（作業用のファイルの行には幅が残る）。狭いカードでは、どの行も省く
+        self.assertRegex(middle.group(1), r"\.task-card \.doc\.dc \.sz \{ display: none; \}")
+        self.assertNotIn(".doc.wk", middle.group(1))
         self.assertNotIn("grid-row", middle.group(1))
         narrow = re.search(r"@container \(max-width: 599\.98px\) \{\n(.*?)\n\}", css, re.S)
         self.assertIsNotNone(narrow, "狭いカードの @container がない")
@@ -747,6 +749,7 @@ class TaskViewAssetsTest(unittest.TestCase):
         self.assertRegex(narrow.group(1), r"\.task-card \.doc\.dc \.tm \{ grid-column: 6; grid-row: 2; \}")
         self.assertRegex(narrow.group(1), r"\.task-card \.doc\.dc\.dir \.tm \{ grid-row: 1; \}")
         self.assertRegex(narrow.group(1), r"\.task-card \.doc \.rl \{ display: none; \}")
+        self.assertRegex(narrow.group(1), r"\.task-card \.doc \.sz \{ display: none; \}")
         # 列の数：行が出す欄の数と合う（資料 9・コピーの列付き 10・作業用 7。中くらいで大きさ、狭いと関わりも省く）
         def columns(block, selector):
             rule = re.search(r"%s(?:, [^{]*)? \{[^}]*grid-template-columns: ([^;]*);" % re.escape(selector), block)
@@ -754,8 +757,8 @@ class TaskViewAssetsTest(unittest.TestCase):
             return len(re.findall(r"minmax\([^)]*\)|[\d.]+(?:px|rem)", rule.group(1)))
         self.assertEqual([columns(css, ".task-card .doc.dc {"[:-2]), columns(css, ".task-card .doc.dc.cpy"),
                           columns(css, ".task-card .doc.wk")], [9, 10, 7])
-        self.assertEqual([columns(middle.group(1), ".task-card .doc.dc"), columns(middle.group(1), ".task-card .doc.dc.cpy"),
-                          columns(middle.group(1), ".task-card .doc.wk")], [8, 9, 6])
+        self.assertEqual([columns(middle.group(1), ".task-card .doc.dc"), columns(middle.group(1), ".task-card .doc.dc.cpy")],
+                         [8, 9])
         self.assertEqual([columns(narrow.group(1), ".task-card .doc.dc"), columns(narrow.group(1), ".task-card .doc.dc.cpy"),
                           columns(narrow.group(1), ".task-card .doc.wk")], [6, 6, 5])
         # 開閉の印と、「ほか N件を出す」と「畳む」の切り替えは aria-expanded で
