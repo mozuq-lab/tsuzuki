@@ -433,6 +433,9 @@ function load(name, url, force) {
       // 会話の中を探した結果の入れ替えなら、打っている途中の欄を戻す（戻る・進むなどでは戻さない）
       const typing = name === "detail" && url === convSearchUrl ? conversationBoxState() : null;
       if (name === "detail") convSearchUrl = "";
+      // 取り直しの入れ替え（印を付けたあとなど）では、見ていた所に留まる。WebKit（アプリ）は innerHTML を
+      // 入れ替えると箱のスクロールを 0 に戻すので、前の位置を覚えて、高さをそろえた後に戻す
+      const keep = force ? pane.node.scrollTop : null;
       pane.html = text;
       pane.node.innerHTML = text; // 断片はサーバーがエスケープ済み
       if (typing) restoreConversationBox(typing);
@@ -440,6 +443,7 @@ function load(name, url, force) {
       if (prep) prep.open = true; // 開いていた「Claude で使う準備」は、取り直しの入れ替えでも開いたままにする
       // タスクのカードの開いていたフォルダーを開き直す（見ていた所へ戻す afterSwap の前に、高さをそろえる）
       if (name === "detail") restoreOpen();
+      if (keep !== null) pane.node.scrollTop = keep;
       afterSwap[name](Boolean(force));
       return true;
     } catch (error) {

@@ -879,6 +879,19 @@ class TabsAssetsTest(unittest.TestCase):
         self.assertIn(reset, sync)
         self.assertLess(sync.index(reset), sync.index("tabScroll = tab.scroll"))
 
+    def test_refresh_keeps_the_scroll_position(self):
+        # 取り直しの入れ替え（印を付けたあとなど）では、見ていた所に留まる。WebKit（アプリ）は innerHTML を
+        # 入れ替えると箱のスクロールを 0 に戻すので、入れ替える前の位置を、開き直した後（高さがそろってから）に戻す
+        js = _asset("app.js")
+        load = js[js.index("function load(name, url, force)"):js.index("function failPane")]
+        keep = "const keep = force ? pane.node.scrollTop : null;"
+        self.assertIn(keep, load)
+        self.assertLess(load.index(keep), load.index("pane.node.innerHTML = text"))
+        restore = "if (keep !== null) pane.node.scrollTop = keep;"
+        self.assertIn(restore, load)
+        self.assertLess(load.index("restoreOpen()"), load.index(restore))
+        self.assertLess(load.index(restore), load.index("afterSwap[name]"))
+
     def test_task_tabs_follow_trash_and_rename(self):
         js = _asset("app.js")
         self.assertIn("forgetTaskTabs(", _function(js, "trashTask"))
