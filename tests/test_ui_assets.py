@@ -892,6 +892,40 @@ class TabsAssetsTest(unittest.TestCase):
         self.assertLess(load.index("restoreOpen()"), load.index(restore))
         self.assertLess(load.index(restore), load.index("afterSwap[name]"))
 
+    def test_tabs_can_be_reordered_by_dragging(self):
+        js, css = _asset("app.js"), _asset("app.css")
+        for event, handler in (("pointerdown", "onTabPointerDown"), ("pointermove", "onTabPointerMove"),
+                               ("pointerup", "onTabPointerUp"), ("pointercancel", "onTabPointerUp")):
+            self.assertIn('ui.tabs.addEventListener("%s", %s);' % (event, handler), js)
+        down = _function(js, "onTabPointerDown")
+        self.assertIn("setPointerCapture", down)
+        self.assertIn("[data-tab-close]", down)  # 「×」からは動かさない
+        self.assertIn('"card"', down)  # 左端のカードのタブは動かさない
+        self.assertIn("tabDragged = false", down)
+        # 少し動いただけなら押しただけ。帯の端では帯を横に送る
+        move = _function(js, "onTabPointerMove")
+        self.assertIn("TAB_DRAG_PX", move)
+        self.assertIn("scrollLeft", move)
+        # カードのタブの左には入れない（タスクの組の左端はカードのタブのまま）
+        self.assertIn("Math.max(slot, 1)", _function(js, "showTabSlot"))
+        up = _function(js, "onTabPointerUp")
+        self.assertIn("splice(", up)
+        self.assertIn("saveTabs()", up)
+        self.assertIn("drawTabs()", up)
+        self.assertIn('event.type !== "pointerup"', up)  # 取り消されたら並べ替えない
+        # 並べ替えた直後の click ではタブを開かない
+        click = _function(js, "onTabClick")
+        self.assertIn("tabDragged", click)
+        self.assertLess(click.index("tabDragged"), click.index("activateTab("))
+        self.assertIn("endTabDrag()", _function(js, "drawTabs"))  # 描き直したら、押していたタブは忘れる
+        self.assertIn("opacity", _rule(css, ".tab-item.dragging"))
+        # 入る所の線は、選んだタブの背景より上に描く（.tab-item の影では、選んだタブのボタンの背景に隠れる）
+        self.assertIn("position: relative", _rule(css, ".tab-item"))
+        self.assertIn("left: 0", _rule(css, ".tab-item.drop-before::before"))
+        self.assertIn("right: 0", _rule(css, ".tab-item.drop-after::after"))
+        self.assertIn("position: absolute", _rule(css, ".tab-item.drop-before::before, .tab-item.drop-after::after"))
+        self.assertIn("user-select: none", _rule(css, "#tabs"))
+
     def test_task_tabs_follow_trash_and_rename(self):
         js = _asset("app.js")
         self.assertIn("forgetTaskTabs(", _function(js, "trashTask"))

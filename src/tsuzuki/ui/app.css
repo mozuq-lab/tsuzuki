@@ -217,7 +217,8 @@ body.searching #q { border-color: var(--accent); }
 body.reading #pane-list { display: none; }
 body.reading #panes { grid-template-columns: var(--left-width) minmax(0, 1fr); }
 
-/* タブの帯。タブは題を1行で「…」で切る。入りきらなければ、帯の中で横に動かす */
+/* タブの帯。タブは題を1行で「…」で切る。入りきらなければ、帯の中で横に動かす。
+   タブは押したまま横へ動かして並べ替える（その間に題の文字を選ばない） */
 #tabs {
   flex: none;
   display: flex;
@@ -225,8 +226,17 @@ body.reading #panes { grid-template-columns: var(--left-width) minmax(0, 1fr); }
   scrollbar-width: thin; /* バーを常に出す設定でも、帯を高くしすぎない */
   border-bottom: 1px solid var(--border);
   background: var(--bg-secondary);
+  -webkit-user-select: none;
+  user-select: none;
 }
-.tab-item { display: flex; flex: 0 1 auto; min-width: 6rem; max-width: 16rem; border-right: 1px solid var(--border); }
+.tab-item {
+  position: relative; /* 並べ替えの線の置き場 */
+  display: flex;
+  flex: 0 1 auto;
+  min-width: 6rem;
+  max-width: 16rem;
+  border-right: 1px solid var(--border);
+}
 .tab {
   flex: 1 1 auto;
   min-width: 0;
@@ -260,6 +270,20 @@ body.reading #panes { grid-template-columns: var(--left-width) minmax(0, 1fr); }
   border-bottom-color: var(--accent);
 }
 .tab[aria-selected="true"] { font-weight: 600; }
+/* 並べ替えの間：動かしているタブは薄く、離すと入る所に縦の線（選んだタブの背景より上に描く） */
+.tab-item.dragging { opacity: .5; }
+.tab-item.dragging .tab { cursor: grabbing; }
+.tab-item.drop-before::before, .tab-item.drop-after::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--accent);
+  pointer-events: none;
+}
+.tab-item.drop-before::before { left: 0; }
+.tab-item.drop-after::after { right: 0; }
 
 /* 左：場所・資料の種類と、一覧の表示の設定 */
 

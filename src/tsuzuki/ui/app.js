@@ -38,6 +38,8 @@ const MERMAID_MAX_ERROR = 300; // 出す失敗の文の上限（字）
 const TABS_KEY = "tsuzuki-tabs";
 const TAB_KEYS = ["s", "c", "t", "cq", "d"];
 const TAB_FALLBACK = { s: "セッション", d: "資料", p: "場所", card: "タスク" }; // 見出しを読み込む前の題（鍵の種類ごと）
+const TAB_DRAG_PX = 6; // タブを押したまま、これより横へ動かしたら並べ替え（少しのぶれは、押しただけとみなす）
+const TAB_EDGE_PX = 24; // 並べ替えの間、帯の端からこの幅に入ったら、帯を横に送る
 
 // 表示の切り替え（自動 → ライト → ダーク → 自動）。自動のときは data-theme を付けず、localStorage のキーも持たない。
 // localStorage が使えなくても（読み書きは try の中）、自動のまま動く
@@ -168,6 +170,8 @@ let tabs = loadTabs();
 let tabIntent = "";
 let shownTab = null; // 右のペインに出しているタブの id（ほかのタブへ移ったかを見る）
 let tabScroll = null; // 移った先のタブで、断片を読み込んだ後に戻すスクロールの位置
+let tabDrag = null; // 並べ替えで押しているタブ { id, item（帯の .tab-item）, x（押した所）, moved, slot（入れる所） }
+let tabDragged = false; // 並べ替えた直後（続いて来る click では、タブを開かない）
 
 // 状態と URL の #
 
@@ -723,9 +727,10 @@ function syncTabs(st, intent) {
 
 // タブの帯を描く。題は textContent で入れ、全体を title に入れる（長い題は CSS が「…」で切る）。
 // 最後のタブとタスクのカードのタブは閉じないので、タブが1つのときとカードのタブには「×」を出さない。
-// 組がなければ帯を隠す
+// 組がなければ帯を隠す。並べ替えの途中で描き直したら、押していたタブは忘れる（その要素は消える）
 function drawTabs() {
   const group = tabGroup(state);
+  endTabDrag();
   ui.tabs.textContent = "";
   ui.tabs.hidden = !group || !group.list.length;
   if (ui.tabs.hidden) return;
@@ -860,13 +865,86 @@ function newTabChanges(event) {
   return null;
 }
 
-// タブの帯：タブを押すとそのタブに、「×」で閉じる
+// タブの帯：タブを押すとそのタブに、「×」で閉じる。並べ替えた直後の click は、タブを開かずに捨てる
 function onTabClick(event) {
+  if (tabDragged) {
+    tabDragged = false;
+    return;
+  }
   const target = event.target instanceof Element ? event.target : null;
   const close = target && target.closest("[data-tab-close]");
   const tab = target && target.closest("[data-tab]");
   if (close) closeTab(Number(close.dataset.tabClose));
   else if (tab) activateTab(Number(tab.dataset.tab));
+}
+
+// タブの並べ替え：タブを押したまま横へ動かし、離した所へ移す（今のタブは替えない）。タスクの組の左端の
+// カードのタブは動かさず、その左にも入れない（組の左端は、いつもカードのタブ）。「×」からは動かさない。
+// 押したタブがポインターを受け持つので、帯の外まで動かしても追える。並びは saveTabs でタブと一緒に覚える
+function onTabPointerDown(event) {
+  tabDragged = false; // 前の並べ替えの後に click が来なかったときも、残さない
+  const target = event.target instanceof Element ? event.target : null;
+  const button = target && !target.closest("[data-tab-close]") ? target.closest("[data-tab]") : null;
+  const group = tabGroup(state);
+  const tab = button && group ? group.list.find((item) => item.id === Number(button.dataset.tab)) : null;
+  if (event.button !== 0 || !tab || tab.key === "card" || group.list.length < 2) return;
+  tabDrag = { id: tab.id, item: button.parentElement, x: event.clientX, moved: false, slot: -1 };
+  button.setPointerCapture(event.pointerId);
+}
+
+function onTabPointerMove(event) {
+  if (!tabDrag) return;
+  if (!tabDrag.moved && Math.abs(event.clientX - tabDrag.x) < TAB_DRAG_PX) return;
+  tabDrag.moved = true;
+  tabDrag.item.classList.add("dragging");
+  // 帯に入りきらないタブの所へも動かせるよう、端の近くでは帯を送る
+  const bar = ui.tabs.getBoundingClientRect();
+  if (event.clientX < bar.left + TAB_EDGE_PX) ui.tabs.scrollLeft -= TAB_EDGE_PX / 2;
+  else if (event.clientX > bar.right - TAB_EDGE_PX) ui.tabs.scrollLeft += TAB_EDGE_PX / 2;
+  showTabSlot(event.clientX);
+}
+
+// 離したときに入れる所（動かすタブを除いた並びの何番目か）を決め、そこに縦の線を出す。ポインターがタブの
+// 真ん中より右なら、そのタブの後ろ。今と同じ所なら線は出さない
+function showTabSlot(x) {
+  const group = tabGroup(state);
+  const others = Array.from(ui.tabs.children).filter((item) => item !== tabDrag.item);
+  let slot = others.filter((item) => {
+    const box = item.getBoundingClientRect();
+    return box.left + box.width / 2 < x;
+  }).length;
+  if (group !== tabs.sessions) slot = Math.max(slot, 1); // カードのタブの左には入れない
+  tabDrag.slot = slot;
+  const from = group ? group.list.findIndex((tab) => tab.id === tabDrag.id) : -1;
+  for (const item of others) item.classList.remove("drop-before", "drop-after");
+  if (slot === from) return;
+  if (slot < others.length) others[slot].classList.add("drop-before");
+  else if (others.length) others[others.length - 1].classList.add("drop-after");
+}
+
+// 離した：動かしていれば、そのタブを入れる所へ移して覚え、帯を描き直す。取り消されたとき（pointercancel）は
+// 並べ替えない。動かしたあとに来る click では、タブを開かない
+function onTabPointerUp(event) {
+  const drag = tabDrag;
+  endTabDrag();
+  if (!drag || !drag.moved) return;
+  tabDragged = true;
+  if (event.type !== "pointerup") return;
+  const group = tabGroup(state);
+  const from = group ? group.list.findIndex((tab) => tab.id === drag.id) : -1;
+  if (from < 0 || drag.slot < 0 || drag.slot === from) return;
+  const moved = group.list.splice(from, 1)[0];
+  group.list.splice(drag.slot, 0, moved);
+  saveTabs();
+  drawTabs();
+}
+
+// 並べ替えをやめる（押していたタブと、線の印を消す）
+function endTabDrag() {
+  tabDrag = null;
+  for (const item of ui.tabs.querySelectorAll(".dragging, .drop-before, .drop-after")) {
+    item.classList.remove("dragging", "drop-before", "drop-after");
+  }
 }
 
 // 中クリック（click ではなく auxclick が来る）も、⌘クリックと同じく新しいタブで開く
@@ -2302,6 +2380,10 @@ const narrowWindow = window.matchMedia("(max-width: 1199.98px)");
 document.addEventListener("click", onClick);
 document.addEventListener("auxclick", onAuxClick);
 ui.tabs.addEventListener("click", onTabClick);
+ui.tabs.addEventListener("pointerdown", onTabPointerDown);
+ui.tabs.addEventListener("pointermove", onTabPointerMove);
+ui.tabs.addEventListener("pointerup", onTabPointerUp);
+ui.tabs.addEventListener("pointercancel", onTabPointerUp);
 window.addEventListener("pagehide", rememberTabPosition); // 読み込み直したとき、今のタブで見ていた所に戻す
 document.addEventListener("submit", onSubmit);
 document.addEventListener("keydown", onKey);
