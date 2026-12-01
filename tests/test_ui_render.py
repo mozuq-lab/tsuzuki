@@ -267,6 +267,17 @@ class UiRenderTest(SafeMarkup, Ledger):
         self.assertNotIn("&amp;amp;", frag_doc(d, terms=["amp"]))  # 文字参照の名前そのものには当てない
         self.assertNotIn("<mark>amp</mark>", frag_doc(d, terms=["amp"]))
 
+    def test_frag_doc_copies_the_at_reference(self):
+        # 資料のタブ（どの画面でも同じ断片）の見出しから、Claude に渡す @ の形をコピーできる
+        html = frag_doc(doc_detail())
+        self.assertIn('<button class="btn" data-action="copy" data-copy="@/r/w/docs/a.md"', html)
+        self.assertIn(">@ をコピー</button>", html)
+        head = html[html.index('<div class="btns">'):html.index('<div class="meta">')]
+        self.assertIn("@ をコピー", head)
+        # 空白を含むパスは @"…"（tasks.at_reference と同じ形）
+        spaced = DocumentDetail(item=doc_item(path="/r/w/my docs/a.md"), title=None, html=None, links=[])
+        self.assertIn('data-copy="@&quot;/r/w/my docs/a.md&quot;"', frag_doc(spaced))
+
     def test_html_document_uses_sandboxed_frame(self):
         self.assertIn('sandbox="allow-scripts allow-popups"', frag_doc(doc_detail(ext=".html")))
 
@@ -325,6 +336,7 @@ class UiRenderTest(SafeMarkup, Ledger):
         self.assertEqual(Markup(fragments["card"]).values("data-copy"), [EVIL])
         self.assertIn(EVIL, Markup(fragments["docs-filters"]).values("data-kind"))
         self.assertEqual(Markup(fragments["doc-html"]).values("title"), [EVIL_FILE + ".html"])
+        self.assertEqual(Markup(fragments["doc-md"]).values("data-copy"), ["@/r/" + EVIL_FILE])  # 資料の @ をコピー
         # 場所の表示名は title の値として、そのまま戻る（属性を抜け出さない）
         for name in ("places", "places-search", "list", "card", "place", "docs-filters", "docs"):
             self.assertIn(EVIL, Markup(fragments[name]).values("title"), name)

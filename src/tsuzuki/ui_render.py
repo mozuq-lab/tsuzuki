@@ -17,6 +17,7 @@ from tsuzuki.render import fmt_local, highlight, render_markdown, render_plain
 from tsuzuki.retention import iso_utc
 from tsuzuki.search import DocHit, SearchResult, SessionHit, Snippet
 from tsuzuki.sources.live import LiveSession
+from tsuzuki.tasks import at_reference
 from tsuzuki.views import (
     MOVED_LABEL, ChildRow, ConvItem, ConversationWindow, DocItem, DocumentDetail, PlaceItem, PlaceOverview,
     SessionDetail, SessionRow,
@@ -449,6 +450,8 @@ def frag_doc(d: DocumentDetail, *, terms: Sequence[str] = ()) -> str:
     hows = OPEN_BUTTONS + ((("browser", "ブラウザで開く"),) if is_html else ())
     buttons = "".join(_button(label, "btn pri" if how == "vscode" else "btn", ("data-action", "open-doc"),
                               ("data-doc", item.id), ("data-how", how)) for how, label in hows)
+    # Claude に渡す @ の形（タスクのカードの行の @ と同じ）。資料のタブで読みながらコピーする
+    buttons += _button("@ をコピー", "btn", ("data-action", "copy"), ("data-copy", at_reference(item.path)))
     when = _mtime(item.mtime)
     meta = _join([_e(_kind(item.kind)), _e(_size(item.size)), _e(when + " 更新") if when else ""])
     location = _doc_location(item)
