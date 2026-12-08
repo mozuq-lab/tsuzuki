@@ -34,13 +34,13 @@ from pathlib import Path
 from typing import Any, BinaryIO, Callable, Dict, FrozenSet, Iterator, List, Optional, Sequence, Tuple
 from urllib.parse import parse_qs, unquote
 
-from tsuzuki import focus as focusing, now as present, taskprep, taskviews, ui_now, ui_render, ui_tasks, views
+from tsuzuki import focus as focusing, now as present, taskprep, taskviews, ui_now, ui_render, ui_tasks, views, workfile
 from tsuzuki.config import (Config, ConfigError, normalize_tasks_root_input, normalize_ticket_url, read_config,
                             resolve_tasks_root, write_tasks_root, write_ticket_url)
 from tsuzuki.export import display_path, readme_is_current, readme_section, rule_line, template_text
 from tsuzuki.privacy import os_error_text
 from tsuzuki.indexer import UpdateReport, update, update_lock
-from tsuzuki.resume import (ActionOutcome, is_session_id, open_document, open_folder, open_place, resume,
+from tsuzuki.resume import (ActionOutcome, is_session_id, open_document, open_file, open_folder, open_place, resume,
                             start_conversation)
 from tsuzuki.vscode_ext import VSCodeTerminal, requests_dir
 from tsuzuki.retention import iso_utc
@@ -126,6 +126,7 @@ README_SECTION_DONE = "もう足してあります"
 PREP_DONE = "もう整っています"
 BAD_PREP_ITEM = "準備の項目が正しくありません"
 UNKNOWN_TASK = "台帳にないタスクです"
+UNKNOWN_TASK_FILE = "タスクのフォルダーにないファイルです"
 TRASHED = "ゴミ箱に入れました。戻すときは、Finder でゴミ箱から %s へドラッグしてください"
 UNKNOWN_SESSION = "台帳にないセッションです"
 UNKNOWN_DOC = "台帳にない資料です"
@@ -884,6 +885,29 @@ def _frag_task(app: App, conn: sqlite3.Connection, name: str, p: _Params) -> str
                                    prep=_card_prep(app, conn, name))
 
 
+def _frag_task_file(app: App, conn: sqlite3.Connection, name: str, p: _Params) -> str:
+    """作業用のファイルのタブ。f はタスクのフォルダーからの相対パスで、カードに並ぶファイルだけを開く（ほかは 404）。"""
+    path = _task_file(app, conn, name, p.text("f"))
+    if path is None:
+        raise _HttpError(404, NOT_FOUND)
+    try:
+        content = workfile.read_text(path)
+    except OSError:
+        raise _HttpError(404, NOT_FOUND)
+    return ui_tasks.frag_task_file(name, p.text("f"), path, content, home=app.home)
+
+
+def _task_file(app: App, conn: sqlite3.Connection, task: str, rel: str) -> Optional[str]:
+    """台帳のタスクのフォルダーを、カードと同じ読み方（設定 doc_scan）で読み直し、相対パス rel のファイルがあれば
+    その絶対パス。タスクが台帳にないか、カードに並ばないファイルなら None。要求のパスはそのまま開かない。"""
+    folder = _task_folder(conn, task)
+    if folder is None:
+        return None
+    scan = app.cfg.doc_scan
+    return workfile.find_task_file(folder, rel, exclude_dirs=scan.exclude_dirs, max_depth=scan.max_depth,
+                                   max_files=scan.max_files)
+
+
 def _task_start(app: App, conn: sqlite3.Connection, task: str) -> Optional[str]:
     """タスクの新しい会話を始めるフォルダー（resume.start_conversation の VS Code 以外と同じ）。台帳になければ、
     またフォルダーでなければ None。"""
@@ -991,6 +1015,7 @@ _FRAGMENTS = {
     "/frag/place/": ("number", _frag_place), "/frag/doc/": ("number", _frag_doc),
     "/frag/task-filters": (None, _frag_task_filters), "/frag/tasks": (None, _frag_tasks),
     "/frag/task/": ("task", _frag_task), "/frag/new-task": (None, _frag_new_task),
+    "/frag/task-file/": ("task", _frag_task_file),
     "/frag/task-settings/": ("task", _frag_task_settings), "/frag/now": (None, _frag_now),
 }  # type: Dict[str, Tuple[Optional[str], Callable[..., str]]]
 
@@ -1080,6 +1105,19 @@ def _api_open_task(app: App, data: Dict[str, Any]) -> Dict[str, Any]:
     if folder is None:
         return _task_failed(UNKNOWN_TASK)
     return _outcome(open_folder(folder, runner=app.runner))
+
+
+def _api_open_task_file(app: App, data: Dict[str, Any]) -> Dict[str, Any]:
+    """作業用のファイルを VS Code で開くか、Finder で選ぶ。画面からはタスクの名前と相対パスだけを受け取り、
+    カードに並ぶファイルだけを開く。"""
+    task, rel, how = _task_text(data, "task"), _task_text(data, "file"), _text_field(data, "how")
+    with app.connect() as conn:
+        if _task_folder(conn, task) is None:
+            return _task_failed(UNKNOWN_TASK)
+        path = _task_file(app, conn, task, rel)
+    if path is None:
+        return _task_failed(UNKNOWN_TASK_FILE)
+    return _outcome(open_file(path, how, cfg=app.cfg, runner=app.runner))
 
 
 def _api_reindex(app: App, data: Dict[str, Any]) -> Dict[str, Any]:
@@ -1630,7 +1668,7 @@ def _finite(value: float) -> bool:
 
 
 _ACTIONS = {"/api/resume": _api_resume, "/api/open": _api_open, "/api/open-place": _api_open_place,
-            "/api/open-task": _api_open_task,
+            "/api/open-task": _api_open_task, "/api/open-task-file": _api_open_task_file,
             "/api/reindex": _api_reindex, "/api/task-new": _api_task_new, "/api/task-stage": _api_task_stage,
             "/api/task-waiting": _api_task_waiting, "/api/task-settings": _api_task_settings,
             "/api/task-link": _api_task_link, "/api/ticket-url": _api_ticket_url,

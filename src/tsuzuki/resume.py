@@ -191,18 +191,23 @@ def open_document(conn: sqlite3.Connection, doc_id: int, how: str, *, cfg: Confi
     if row is None:
         return ActionOutcome(False, False, "台帳にない資料です")
     path, ext = row[0], (row[1] or "").lower().lstrip(".")
+    if how != "browser":
+        return open_file(path, how, cfg=cfg, runner=runner)
     if not os.path.isfile(path):
         return ActionOutcome(False, False, "ファイルが見つかりません: %s" % path)
-    if how == "vscode":
-        steps = [["open", "-a", cfg.vscode_app, path]]
-    elif how == "finder":
-        steps = [["open", "-R", path]]
-    elif how == "browser":
-        if ext not in ("html", "htm"):
-            return ActionOutcome(False, False, "この資料はブラウザで開けません")
-        steps = [["open", path]]
-    else:
+    if ext not in ("html", "htm"):
+        return ActionOutcome(False, False, "この資料はブラウザで開けません")
+    return _execute([["open", path]], "開きました", runner=runner)
+
+
+def open_file(path: str, how: str, *, cfg: Config, runner=_run) -> ActionOutcome:
+    """ファイルを VS Code で開くか、Finder で選ぶ。既定のアプリ（open <パス>）では開かない（.command などは
+    既定のアプリで開くと実行される）。path はサーバーが台帳から引いたもので、画面から受け取ったものではない。"""
+    if how not in ("vscode", "finder"):
         return ActionOutcome(False, False, "開き方が正しくありません")
+    if not os.path.isfile(path):
+        return ActionOutcome(False, False, "ファイルが見つかりません: %s" % path)
+    steps = [["open", "-a", cfg.vscode_app, path]] if how == "vscode" else [["open", "-R", path]]
     return _execute(steps, "開きました", runner=runner)
 
 

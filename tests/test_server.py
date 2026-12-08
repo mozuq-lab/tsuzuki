@@ -1197,6 +1197,55 @@ class TaskServerTest(ServerCase):
         self.assertIn('<div class="sec">作業用のファイル 1</div>', card)
         self.assertIn('data-copy="@%s"' % path, card)
 
+    def test_task_file_fragment(self):
+        a = os.path.join(self.tasks_root, "2026-11-20-a")
+        write_file(os.path.join(a, "sql", "a b#?%.sql"), "select '<b>';\n")
+        body = self.frag("/frag/task-file/2026-11-20-a?f=" + quote("sql/a b#?%.sql", safe=""))
+        self.assertIn("select &#x27;&lt;b&gt;&#x27;;", body)
+        self.assertIn('data-file="sql/a b#?%.sql"', body)
+        write_file(os.path.join(a, ".env"), "SECRET=1")
+        os.symlink(self.home, os.path.join(a, "linkdir"))
+        for task, rel in (("2026-11-20-a", ".env"), ("2026-11-20-a", "../2026-11-22-ログイン/task.md"),
+                          ("2026-11-20-a", "linkdir"), ("2026-11-20-a", "nope.sql"), ("2026-11-20-a", ""),
+                          ("nope", "task.md"), ("shared", "notes-team.md"), ("..%2Fx", "task.md")):
+            r = self.get("/frag/task-file/%s?f=%s" % (task, quote(rel, safe="")), cookie=True)
+            self.assertEqual(r.status, 404, (task, rel))
+            self.assertNotIn("SECRET", r.body)
+        self.assertEqual(self.get("/frag/task-file/2026-11-20-a?f=" + quote("sql/a b#?%.sql", safe="")).status,
+                         403)  # 鍵がない
+
+    def test_task_file_fragment_after_the_file_is_gone(self):
+        path = os.path.join(self.tasks_root, "2026-11-20-a", "check.sql")
+        write_file(path, "select 1;\n")
+        self.assertIn("select 1;", self.frag("/frag/task-file/2026-11-20-a?f=check.sql"))
+        os.remove(path)
+        self.assertEqual(self.get("/frag/task-file/2026-11-20-a?f=check.sql", cookie=True).status, 404)
+
+    def test_open_task_file(self):
+        path = os.path.join(self.tasks_root, "2026-11-20-a", "check.http")
+        write_file(path, "GET https://example.com\n")
+        r = self.action("/api/open-task-file", {"task": "2026-11-20-a", "file": "check.http", "how": "vscode"})
+        self.assertEqual(r.json(), {"ok": True, "needs_confirm": False, "message": "開きました"})
+        self.assertEqual(self.calls[-1], ["open", "-a", "Visual Studio Code", path])
+        self.action("/api/open-task-file", {"task": "2026-11-20-a", "file": "check.http", "how": "finder"})
+        self.assertEqual(self.calls[-1], ["open", "-R", path])
+        n = len(self.calls)
+        self.assertEqual(self.action("/api/open-task-file", {"task": "2026-11-20-a", "file": "check.http",
+                                                              "how": "browser"}).json()["message"],
+                         "開き方が正しくありません")
+        for rel in ("nope.sql", "../x", ".env", ""):
+            self.assertEqual(self.action("/api/open-task-file", {"task": "2026-11-20-a", "file": rel, "how": "vscode"})
+                             .json()["message"], "タスクのフォルダーにないファイルです")
+        self.assertEqual(self.action("/api/open-task-file", {"task": "nope", "file": "x", "how": "vscode"})
+                         .json()["message"], "台帳にないタスクです")
+        self.assertEqual(self.action("/api/open-task-file", {"task": "2026-11-20-a", "how": "vscode"}).status, 400)
+        self.assertEqual(self.action("/api/open-task-file", {"task": "2026-11-20-a", "file": 3, "how": "vscode"})
+                         .status, 400)
+        self.assertEqual(self.post("/api/open-task-file",
+                                   {"task": "2026-11-20-a", "file": "check.http", "how": "vscode"},
+                                   cookie=True, origin=self.origin).status, 403)  # CSRF がない
+        self.assertEqual(len(self.calls), n)
+
     def test_stale_readme_and_rule_are_brought_up_to_date_from_the_card(self):
         from tsuzuki.export import display_path, readme_section, rule_line
         self.app.cfg = Config(tasks_root=self.tasks_root)
