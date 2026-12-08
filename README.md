@@ -177,6 +177,8 @@ Terminal で `tsuzuki serve` を動かす代わりに、`Tsuzuki.app` を開い�
 
 Markdown の資料の中の、言語が `mermaid` のコードブロックは、図として描きます。描くのは Tsuzuki に同梱した Mermaid（MIT ライセンス。ライセンスの文も `src/tsuzuki/ui/vendor/mermaid-LICENSE.txt` として同梱）で、sandbox を付けた枠の中で動かし、外からは何も読み込みません。描けない図は、コードとその下の失敗の文で出します。
 
+資料と会話の Markdown に書いた HTML は、文字のまま出します。例外は折りたたみの `<details>`（`<details open>` も）・`<summary>…</summary>`・`</details>` だけで、GitHub と同じように畳んで出し、中は Markdown として描きます。`<details>` と `</details>` はそれぞれ行の頭に書きます（`<summary>` は `<details>` と同じ行か次の行）。閉じがないものや、ほかの属性を付けたものは文字のまま出します。
+
 ### 検索：すべての語を含むものを探す
 
 上の検索窓に語を入れると、会話（あなたの入力と Claude の応答）、資料の題名と本文、入力履歴から日本語の部分一致で探します。会話の一致はセッションごとにまとめて出ます。

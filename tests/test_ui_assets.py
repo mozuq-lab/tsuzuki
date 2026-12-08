@@ -826,6 +826,22 @@ class SmallFixesAssetsTest(unittest.TestCase):
         self.assertIn("padding-bottom: calc(.5rem + 12px)", _rule(css, ".md pre.hscroll"))
 
 
+    def test_folded_markdown_opens_for_code_and_marks(self):
+        # Markdown の <details> の中のコードは、閉じている間は幅が測れない。開いたときに印を付け直す
+        # （toggle は泡立たないので、捕まえる側で受ける）
+        js, css = _asset("app.js"), _asset("app.css")
+        self.assertIn('ui.detail.addEventListener("toggle", markWideCode, true);', js)
+        # 検索の印が閉じた <details> の中にあれば、外側の <details> を全部開いてから送る
+        around = _function(js, "openAround")
+        self.assertIn('closest("details")', around)
+        self.assertIn(".open = true", around)
+        self.assertIn("parentElement", around)  # 入れ子の外側も
+        self.assertIn("openAround(stop)", _function(js, "showMark"))
+        setup = _function(js, "setupDetail")
+        self.assertLess(setup.index("openAround(docMark)"), setup.index("docMark.scrollIntoView"))
+        self.assertIn("cursor: pointer", _rule(css, ".md summary"))
+        self.assertIn("margin", _rule(css, ".md details"))
+
 class TabsAssetsTest(unittest.TestCase):
     """右のペインのタブ。"""
 

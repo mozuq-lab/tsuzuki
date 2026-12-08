@@ -1419,6 +1419,13 @@ function markWideCode() {
   });
 }
 
+// node を囲む <details>（畳んだツールや、Markdown の折りたたみ）を、外側まで全部開く（閉じた中の印へ送る前に）
+function openAround(node) {
+  for (let details = node.closest("details"); details; details = details.parentElement.closest("details")) {
+    details.open = true;
+  }
+}
+
 // 会話に読み足したあと、一致の印を数え直す（今の印はそのまま。まだなければ最初の印。スクロールはしない）
 function refreshMarks() {
   const conv = ui.detail.querySelector(".conv");
@@ -1454,7 +1461,10 @@ function setupDetail(refreshed) {
   if (!conv) {
     setReading(false);
     const docMark = refreshed ? null : ui.detail.querySelector(".doc-view .md mark"); // 資料の最初の印へ送る
-    if (docMark) docMark.scrollIntoView({ block: "center" });
+    if (docMark) {
+      openAround(docMark);
+      docMark.scrollIntoView({ block: "center" });
+    }
     return;
   }
   setReading(reading);
@@ -1515,8 +1525,7 @@ function showMark(index, scroll) {
   markIndex = index;
   const stop = marks[index];
   if (stop.tagName === "MARK") stop.classList.add("cur");
-  const details = stop.closest("details");
-  if (details) details.open = true;
+  openAround(stop);
   if (scroll) stop.scrollIntoView({ block: "center" });
   const conv = ui.detail.querySelector(".conv");
   const counter = conv && conv.querySelector(".hits");
@@ -2612,6 +2621,8 @@ else narrowWindow.addListener(placeListOptions);
 placeListOptions();
 // 中央を畳む・窓の幅を変えるなどで右のペインの幅が変わったら、はみ出すかどうかを見直す
 if (window.ResizeObserver) new ResizeObserver(markWideCode).observe(ui.detail);
+// Markdown の <details> を開いたら、中のコードの幅を測り直す（閉じている間は測れない。toggle は泡立たない）
+ui.detail.addEventListener("toggle", markWideCode, true);
 ui.q.value = state.q;
 if (history.state && Number.isInteger(history.state.n)) position = furthest = history.state.n;
 else history.replaceState({ n: 0 }, "");
