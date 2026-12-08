@@ -15,6 +15,12 @@ _HEADING = re.compile(r"^ {0,3}(#{1,6})(?=[ \t]|$)")
 _QUOTE = re.compile(r"^ {0,3}&gt; ?(.*)$")
 _ITEM = re.compile(r"^([ \t]*)(?:([-*+])|(\d{1,9})[.)])(?:[ \t]+(.*))?$")
 _DELIMITER_CELL = re.compile(r"^:?-+:?$")
+# 折りたたみ（GitHub と同じ書き方）。入力はエスケープ済みなので &lt; &gt; で見る。通すのは属性のない <details>・
+# <details open>・<summary>…</summary>・</details> だけ。入れ子を数えるときは、属性付きの開きも数える
+_DETAILS_OPEN = re.compile(r"^ {0,3}&lt;details( open)?&gt;(.*)$", re.I)
+_DETAILS_ANY = re.compile(r"^ {0,3}&lt;details(?:[ \t]|&gt;)", re.I)
+_DETAILS_CLOSE = re.compile(r"^ {0,3}&lt;/details&gt;[ \t]*$", re.I)
+_SUMMARY = re.compile(r"^[ \t]*&lt;summary&gt;(.*?)&lt;/summary&gt;[ \t]*(.*)$", re.I)
 _MERMAID_BLOCK = '<div class="mermaid-block"><pre class="mermaid-src"><code>%s</code></pre></div>'
 _CELL_BORDER = re.compile(r"(?<!\\)\|")
 
@@ -35,8 +41,8 @@ _SECONDS_FRACTION = re.compile(r"(:\d{2})\.\d+")
 
 
 def render_markdown(text: str, *, breaks: bool = False) -> str:
-    """Markdown の一部（見出し・段落・箇条書き・番号付きの箇条書き・囲みのコード・引用・横線・表と、
-    インラインのコード・太字・斜体・リンク）を HTML にする。言語が mermaid の囲みは mermaid-block の div にする。
+    """Markdown の一部（見出し・段落・箇条書き・番号付きの箇条書き・囲みのコード・引用・横線・表・折りたたみ
+    （<details>）と、インラインのコード・太字・斜体・リンク）を HTML にする。ほかの HTML はすべて文字として出す。言語が mermaid の囲みは mermaid-block の div にする。
     breaks なら、段落・項目の中の1つの改行を <br> にする（囲みのコードと表は変えない）。"""
     # NUL は _inline の印に使うので、入力の NUL は置換文字にしておく
     text = (text or "").replace("\r\n", "\n").replace("\r", "\n").replace("\x00", "\N{REPLACEMENT CHARACTER}")
@@ -106,6 +112,11 @@ def _blocks(lines: List[str], depth: int, breaks: bool = False) -> List[str]:
             continue
         if _FENCE.match(line):
             block, i = _fenced(lines, i)
+            out.append(block)
+            continue
+        folded = _details(lines, i, depth, breaks) if depth < _QUOTE_DEPTH else None
+        if folded is not None:
+            block, i = folded
             out.append(block)
             continue
         heading = _heading(line)
@@ -181,7 +192,7 @@ def _opens_block(line: str, depth: int, *, interrupting: bool) -> bool:
     （空の項目と、1 以外から始まる番号付きの項目は段落を切らない）。"""
     if _FENCE.match(line) or _heading(line) is not None or _is_hr(line):
         return True
-    if depth < _QUOTE_DEPTH and _QUOTE.match(line):
+    if depth < _QUOTE_DEPTH and (_QUOTE.match(line) or _DETAILS_OPEN.match(line)):
         return True
     m = _ITEM.match(line)
     if m is None:
@@ -207,6 +218,44 @@ def _fenced(lines: List[str], i: int) -> Tuple[str, int]:
     if info and info[0].lower() == "mermaid":
         return _MERMAID_BLOCK % "\n".join(body), i
     return "<pre><code>%s</code></pre>" % "\n".join(body), i
+
+
+def _details(lines: List[str], i: int, depth: int, breaks: bool) -> Optional[Tuple[str, int]]:
+    """折りたたみ：<details>（か <details open>）の行から、対応する </details> だけの行まで。<summary>…</summary> は
+    開きと同じ行か次の行に置ける。中は Markdown として描く。囲みのコードの中の開き・閉じは数えない。
+    開きの行に summary でない文字があるか、閉じが見つからなければ None（文字のまま出す）。"""
+    m = _DETAILS_OPEN.match(lines[i])
+    if m is None:
+        return None
+    rest, start, summary = m.group(2).strip(), i + 1, None  # type: str, int, Optional[str]
+    found = _SUMMARY.match(rest)
+    if rest and found is None:
+        return None
+    if found is None and start < len(lines):
+        found = _SUMMARY.match(lines[start])
+        if found is not None:
+            start += 1
+    if found is not None:
+        summary, rest = found.group(1), found.group(2).strip()
+    j, nest = start, 0
+    while j < len(lines):
+        if _FENCE.match(lines[j]):
+            _, j = _fenced(lines, j)
+            continue
+        if _DETAILS_ANY.match(lines[j]):
+            nest += 1
+        elif _DETAILS_CLOSE.match(lines[j]):
+            if nest == 0:
+                break
+            nest -= 1
+        j += 1
+    else:
+        return None
+    inner = ([rest] if rest else []) + lines[start:j]
+    head = "<details%s>" % (" open" if m.group(1) else "")
+    if summary is not None:
+        head += "<summary>%s</summary>" % _inline(summary.strip())
+    return "\n".join([head] + _blocks(inner, depth + 1, breaks) + ["</details>"]), j + 1
 
 
 def _dedent(line: str, n: int) -> str:

@@ -8,7 +8,7 @@ from tsuzuki.render import fmt_local, highlight, render_markdown, render_plain, 
 
 # render_markdown が出してよいタグ。入力の HTML はすべて文字として出る（div は Mermaid の図の囲みだけ）
 ALLOWED_TAGS = {"p", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "pre", "code", "blockquote", "hr",
-                "table", "thead", "tbody", "tr", "th", "td", "strong", "em", "a", "div"}
+                "table", "thead", "tbody", "tr", "th", "td", "strong", "em", "a", "div", "details", "summary"}
 MERMAID_OPEN = '<div class="mermaid-block"><pre class="mermaid-src"><code>'
 
 
@@ -34,6 +34,56 @@ class RenderTest(unittest.TestCase):
         self.assertNotIn("<script>", html)
         self.assertNotIn('href="javascript', html)
         self.assertIn('href="https://example.com"', html)
+
+    def test_details_from_a_task_note(self):
+        # 本人の資料（~/tasks/2026-11-25-foo/testes.md）の形。summary は同じ行、中身は空行をはさむ段落
+        html = render_markdown("abc\n\n<details><summary>テストです</summary>\nあああ\nいいい\n\nえええ\n\n</details>\n\nzzz")
+        self.assertOnlyKnownMarkup(html)
+        self.assertEqual(html, "<p>abc</p>\n<details><summary>テストです</summary>\n<p>あああ\nいいい</p>\n<p>えええ</p>\n"
+                               "</details>\n<p>zzz</p>")
+
+    def test_details_summary_on_its_own_line_open_and_markdown_inside(self):
+        html = render_markdown("<DETAILS open>\n  <summary>**太字** と `<code>`</summary>\n\n- a\n- b\n\n```\n<x>\n```\n"
+                               "</Details>")
+        self.assertOnlyKnownMarkup(html)
+        self.assertTrue(html.startswith("<details open><summary><strong>太字</strong> と <code>&lt;code&gt;</code>"
+                                        "</summary>\n"), html)
+        self.assertIn("<ul>", html)
+        self.assertIn("<pre><code>&lt;x&gt;</code></pre>", html)
+        self.assertTrue(html.endswith("</details>"), html)
+        # summary がなければ、details だけ（ブラウザが「詳細」と出す）
+        self.assertEqual(render_markdown("<details>\n本文\n</details>"), "<details>\n<p>本文</p>\n</details>")
+
+    def test_nested_details_and_closing_tags_inside_code(self):
+        text = ("<details><summary>外</summary>\n\n```\n</details>\n```\n\n"
+                "<details><summary>内</summary>\n中\n</details>\n\n後\n</details>")
+        html = render_markdown(text)
+        self.assertOnlyKnownMarkup(html)
+        self.assertEqual(html.count("<details>"), 2)
+        self.assertEqual(html.count("</details>"), 2)
+        self.assertIn("<pre><code>&lt;/details&gt;</code></pre>", html)
+        self.assertIn("<details><summary>内</summary>\n<p>中</p>\n</details>\n<p>後</p>\n</details>", html)
+
+    def test_details_that_are_not_ours_stay_text(self):
+        # 閉じのないもの・属性付きのもの・字下げの深いもの・1行に閉じまであるものは、今までどおり文字
+        for text in ("<details>\n閉じがない", "<details onclick=alert(1)>\nx\n</details>",
+                     "<details class=x>\nx\n</details>", '<details open="">\nx\n</details>',
+                     "<details><summary onclick=alert(1)>s</summary>\nx\n</details>", "x\n</details>",
+                     "    <details>\n字下げが深い\n    </details>", "<details>x</details>"):
+            html = render_markdown(text)
+            self.assertOnlyKnownMarkup(html)
+            self.assertNotIn("<details", html, text)
+            self.assertNotIn("<summary", html, text)
+        self.assertEqual(render_markdown("<details>\n閉じがない"), "<p>&lt;details&gt;\n閉じがない</p>")
+        # 深すぎる入れ子は、内側を文字のまま残す（壊れずに返る）
+        deep = render_markdown("<details>\n" * 12 + "x\n" + "</details>\n" * 12)
+        self.assertOnlyKnownMarkup(deep)
+        self.assertEqual(deep.count("<details>"), 8)
+        self.assertEqual(deep.count("</details>"), 8)
+
+    def test_details_interrupt_a_paragraph(self):
+        html = render_markdown("前の段落\n<details><summary>s</summary>\nx\n</details>")
+        self.assertEqual(html, "<p>前の段落</p>\n<details><summary>s</summary>\n<p>x</p>\n</details>")
 
     def test_highlight_and_time(self):
         self.assertEqual(highlight("a<b>引き継ぎ", [(4, 8)]), "a&lt;b&gt;<mark>引き継ぎ</mark>")
