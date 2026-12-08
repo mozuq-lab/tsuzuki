@@ -11,7 +11,8 @@ from tsuzuki.retention import iso_utc
 from tsuzuki.tasks import STAGES, TaskFile, stage_label
 from tsuzuki.taskviews import DirStat, TaskDetail, TaskFileItem, TaskRow, TaskSessionItem
 from tsuzuki.ui_tasks import (WORKSPACE_NOTE, CardPrep, at_reference, frag_new_task, frag_task_card, frag_task_settings, frag_task_filters,
-                              frag_task_list)
+                              frag_task_file, frag_task_list)
+from tsuzuki.workfile import FileText
 from tsuzuki.views import SessionRow
 from tests.fixtures import sid, t
 
@@ -712,7 +713,8 @@ class UiTasksTest(SafeMarkup, unittest.TestCase):
             '<button class="at" data-action="copy" data-copy="@{t}/check-login.sql" '
             'aria-label="@ をコピー：check-login.sql" title="@ をコピー：check-login.sql">@</button>'
             '<span class="ty">SQL</span>'
-            '<span class="p" title="{t}/check-login.sql"><span class="fn"><span class="fb">check-login.sql</span></span>'
+            '<span class="p" data-file="check-login.sql" title="{t}/check-login.sql"><span class="fn">'
+            '<span class="fb">check-login.sql</span></span>'
             '</span><span class="rl">書いた</span><span class="tm">{w}</span><span class="sz">1KB</span>').format(
                 t=TASK, w=when))
         self.assertIn('<span class="p" data-doc="40" title=', rows[1])
@@ -724,6 +726,48 @@ class UiTasksTest(SafeMarkup, unittest.TestCase):
         self.assertIn('data-copy="@&quot;%s/sql/seed users.sql&quot;"' % TASK, rows[3])
         self.assertNotIn('class="pin"', section)  # 作業用のファイルに印は付けない
         self.assertNotIn("作業用のファイル", frag_task_card(make_detail(), resume_default="vscode"))
+
+    def test_work_rows_without_a_doc_open_as_files(self):
+        html = frag_task_card(make_detail(work_files=self.work(), work_total=4), resume_default="vscode")
+        rows = re.findall(r'<div class="doc wk">(.*?)</div>', html[html.index("作業用のファイル 4"):])
+        self.assertIn('<span class="p" data-file="check-login.sql" title=', rows[0])
+        self.assertNotIn("data-file", rows[1])  # 台帳の資料（data-doc="40"）は今のまま
+        self.assertIn('data-doc="40"', rows[1])
+        self.assertIn('data-file="sql/seed users.sql"', rows[3])
+
+    def test_task_file_view(self):
+        content = FileText("SELECT 1;\n" + EVIL, False, 1200, 1795243515.0)
+        html = frag_task_file("2026-11-20-a", "sql/a b.sql", TASK + "/sql/a b.sql", content)
+        m = self.assertSafe(html)
+        self.assertIn(EVIL, m.text)  # 中身は文字として出る
+        self.assertIn("<h4>a b.sql</h4>", html)
+        self.assertIn('<div class="md"><pre>SELECT 1;\n', html)
+        buttons = m.tags_with("data-action", "open-task-file")
+        self.assertEqual([(b[1]["data-how"], b[1]["data-task"], b[1]["data-file"]) for b in buttons],
+                         [("vscode", "2026-11-20-a", "sql/a b.sql"), ("finder", "2026-11-20-a", "sql/a b.sql")])
+        self.assertEqual([b[1]["class"] for b in buttons], ["btn pri", "btn"])
+        self.assertIn('@"%s/sql/a b.sql"' % TASK, m.values("data-copy"))
+        self.assertIn("SQL ・ 1KB ・ %s 更新" % fmt_local(iso_utc(1795243515.0)), html)
+        self.assertNotIn("<iframe", html)
+        self.assertNotIn('data-how="browser"', html)
+        # ホームの下のパスは ~ で出す。名前は escape する
+        home = frag_task_file(EVIL_NAME, EVIL_FILE, "/Users/me/tasks/x/" + EVIL_FILE,
+                              FileText("", False, 0, 0.0), home="/Users/me")
+        hm = self.assertSafe(home)
+        self.assertIn("~/tasks/x/" + EVIL_FILE, hm.text)
+        self.assertIn(EVIL_NAME, hm.values("data-task"))
+        self.assertIn(EVIL_FILE, hm.values("data-file"))
+
+    def test_task_file_view_without_text_or_cut(self):
+        binary = frag_task_file("2026-11-20-a", "x.png", TASK + "/x.png", FileText(None, False, 10, 0.0))
+        self.assertIn("テキストでないため、中身は出しません。VS Code か Finder で開いてください", binary)
+        self.assertNotIn("<pre>", binary)
+        self.assertEqual(len(self.assertSafe(binary).tags_with("data-action", "open-task-file")), 2)
+        cut = frag_task_file("2026-11-20-a", "big.log", TASK + "/big.log", FileText("x", True, 5000000, 0.0))
+        self.assertIn("先頭の 1MB だけ出しています。続きは VS Code で開いてください", cut)
+        self.assertIn("<pre>x</pre>", cut)
+        plain = frag_task_file("2026-11-20-a", "Makefile", TASK + "/Makefile", FileText("all:\n", False, 5, 0.0))
+        self.assertIn('<div class="meta">5B ・ ', plain)  # 拡張子がなければ種類を出さない
 
     def test_work_files_notes(self):
         capped = frag_task_card(make_detail(work_files=self.work(), work_total=24, folder_cut=True),

@@ -14,7 +14,7 @@ import time
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
-from tsuzuki.render import fmt_local, render_markdown, render_plain
+from tsuzuki.render import fmt_local, render_markdown, render_plain, render_pre
 from tsuzuki.retention import iso_utc
 from tsuzuki.tasks import (SHARED_DIR, STAGES, TaskFile, at_reference, no_waiting, stage_label, ticket_numbers,
                            within)
@@ -23,7 +23,9 @@ from tsuzuki.taskviews import (DOC_BUNDLE_LIMIT, STATUS_LABELS, WORK_FILES_LIMIT
 from tsuzuki.taskwrite import short_name_of
 from tsuzuki.ui_render import (Attr, _attrs, _badges, _button, _e, _filter_row, _join, _mtime, _n, _period, _size,
                                 _tilde, live_badge)
+from tsuzuki.workfile import FileText
 
+FILE_CUT_NOTE = "先頭の 1MB だけ出しています。続きは VS Code で開いてください"  # workfile.TEXT_LIMIT で切ったとき
 NO_PLACE_ID = 0  # 左の「場所なし」を選ぶときの場所の ID（台帳の場所の ID は 1 から）
 # 左の状況：(サーバーの status, data-status の値, 言葉)。data-status の "" は既定（進行中と待ち）
 STATUS_FILTERS = (("open", "", "進行中と待ち"), ("done", "done", "完了"), ("all", "all", "すべて"))
@@ -532,10 +534,35 @@ def _work_row(item: TaskFileItem, home: Optional[str]) -> str:
     pick = "<input%s>" % _attrs(("type", "checkbox"), ("class", "pick"), ("data-copy", ref), ("aria-label", "選ぶ：" + name))
     at = _button("@", "at", ("data-action", "copy"), ("data-copy", ref), ("aria-label", "@ をコピー：" + name),
                  ("title", "@ をコピー：" + name))
-    pairs = [("class", "p")] + ([("data-doc", item.doc_id)] if item.doc_id is not None else [])  # type: List[Attr]
+    # 台帳の資料は資料として開き、ほかはタスクのフォルダーからの相対パスで、タスクのタブに開く
+    pairs = [("class", "p")] + ([("data-doc", item.doc_id)] if item.doc_id is not None
+                                else [("data-file", item.rel_path)])  # type: List[Attr]
     pairs.append(("title", _tilde(item.path, home) if home else item.path))
     return '<div class="doc wk">%s%s<span class="ty">%s</span><span%s>%s</span>%s</div>' % (
         pick, at, _e(item.ext.lstrip(".").upper()), _attrs(*pairs), _file_name(name), _file_meta(item))
+
+
+def frag_task_file(task: str, rel: str, path: str, content: FileText, *, home: Optional[str] = None) -> str:
+    """作業用のファイルのタブ：資料の表示と同じ枠に、VS Code・Finder で開くボタンと @ のコピー。中身はテキストなら
+    エスケープして <pre> に入れるだけ（HTML として描かない）。テキストでなければ中身は出さない。
+    開くボタンはタスクの名前と相対パスだけを持つ（サーバーがフォルダーを読み直して引く）。"""
+    name = os.path.basename(path)
+    buttons = "".join(_button(label, cls, ("data-action", "open-task-file"), ("data-task", task), ("data-file", rel),
+                              ("data-how", how))
+                      for how, label, cls in (("vscode", "VS Code で開く", "btn pri"), ("finder", "Finder", "btn")))
+    buttons += _button("@ をコピー", "btn", ("data-action", "copy"), ("data-copy", at_reference(path)))
+    when = _mtime(content.mtime)
+    meta = _join([_e(os.path.splitext(name)[1].lstrip(".").upper()), _e(_size(content.size)),
+                  _e(when + " 更新") if when else ""])
+    if content.text is None:
+        body = '<div class="empty">テキストでないため、中身は出しません。VS Code か Finder で開いてください</div>'
+    else:
+        body = '<div class="md">%s</div>' % render_pre(content.text)
+        if content.cut:
+            body = '<div class="docnote">%s</div>' % FILE_CUT_NOTE + body
+    return ('<div class="doc-view"><div class="dh"><div class="head"><h4>%s</h4><div class="path">%s</div></div>'
+            '<div class="btns">%s</div></div><div class="meta">%s</div>%s</div>' % (
+                _e(name), _e(_tilde(path, home) if home else path), buttons, meta, body))
 
 
 def _sessions(items: List[TaskSessionItem]) -> str:
