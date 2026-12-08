@@ -20,6 +20,7 @@ _DELIMITER_CELL = re.compile(r"^:?-+:?$")
 _DETAILS_OPEN = re.compile(r"^ {0,3}&lt;details( open)?&gt;(.*)$", re.I)
 _DETAILS_ANY = re.compile(r"^ {0,3}&lt;details(?:[ \t]|&gt;)", re.I)
 _DETAILS_CLOSE = re.compile(r"^ {0,3}&lt;/details&gt;[ \t]*$", re.I)
+_CLOSE_TAG = re.compile(r"&lt;/details&gt;", re.I)
 _SUMMARY = re.compile(r"^[ \t]*&lt;summary&gt;(.*?)&lt;/summary&gt;[ \t]*(.*)$", re.I)
 _MERMAID_BLOCK = '<div class="mermaid-block"><pre class="mermaid-src"><code>%s</code></pre></div>'
 _CELL_BORDER = re.compile(r"(?<!\\)\|")
@@ -104,6 +105,7 @@ def fmt_local(iso: Optional[str], *, now: Optional[datetime] = None) -> str:
 
 def _blocks(lines: List[str], depth: int, breaks: bool = False) -> List[str]:
     out = []  # type: List[str]
+    ends = None  # type: Optional[Dict[int, int]]
     i, n = 0, len(lines)
     while i < n:
         line = lines[i]
@@ -114,7 +116,11 @@ def _blocks(lines: List[str], depth: int, breaks: bool = False) -> List[str]:
             block, i = _fenced(lines, i)
             out.append(block)
             continue
-        folded = _details(lines, i, depth, breaks) if depth < _QUOTE_DEPTH else None
+        folded = None
+        if depth < _QUOTE_DEPTH and _DETAILS_OPEN.match(line):
+            if ends is None:
+                ends = _details_ends(lines)  # この並びで1度だけ（開きごとに終わりまで探すと、行の数の2乗かかる）
+            folded = _details(lines, i, ends.get(i), depth, breaks)
         if folded is not None:
             block, i = folded
             out.append(block)
@@ -220,42 +226,57 @@ def _fenced(lines: List[str], i: int) -> Tuple[str, int]:
     return "<pre><code>%s</code></pre>" % "\n".join(body), i
 
 
-def _details(lines: List[str], i: int, depth: int, breaks: bool) -> Optional[Tuple[str, int]]:
-    """折りたたみ：<details>（か <details open>）の行から、対応する </details> だけの行まで。<summary>…</summary> は
-    開きと同じ行か次の行に置ける。中は Markdown として描く。囲みのコードの中の開き・閉じは数えない。
-    開きの行に summary でない文字があるか、閉じが見つからなければ None（文字のまま出す）。"""
+def _details(lines: List[str], i: int, end: Optional[int], depth: int,
+             breaks: bool) -> Optional[Tuple[str, int]]:
+    """折りたたみ：<details>（か <details open>）の行から、対応する </details> だけの行（end）まで。
+    <summary>…</summary> は開きと同じ行か次の行に置ける。中は Markdown として描く。開きの行に summary でない
+    文字があるか、閉じがなければ（end が None）None（文字のまま出す）。"""
     m = _DETAILS_OPEN.match(lines[i])
-    if m is None:
+    if m is None or end is None:
         return None
     rest, start, summary = m.group(2).strip(), i + 1, None  # type: str, int, Optional[str]
     found = _SUMMARY.match(rest)
     if rest and found is None:
         return None
-    if found is None and start < len(lines):
+    if found is None and start < end:
         found = _SUMMARY.match(lines[start])
         if found is not None:
             start += 1
     if found is not None:
         summary, rest = found.group(1), found.group(2).strip()
-    j, nest = start, 0
+    inner = ([rest] if rest else []) + lines[start:end]
+    head = "<details%s>" % (" open" if m.group(1) else "")
+    if summary is not None:
+        head += "<summary>%s</summary>" % _inline(summary.strip())
+    return "\n".join([head] + _blocks(inner, depth + 1, breaks) + ["</details>"]), end + 1
+
+
+def _details_ends(lines: List[str]) -> Dict[int, int]:
+    """折りたたみの開きの行の番号から、対応する </details> だけの行の番号へ（入れ子の内から順に組む）。囲みの
+    コードの中の開き・閉じは数えない。属性付きの開き（文字のまま出すもの）も入れ子には数える。"""
+    ends = {}  # type: Dict[int, int]
+    stack = []  # type: List[int]
+    j = 0
     while j < len(lines):
         if _FENCE.match(lines[j]):
             _, j = _fenced(lines, j)
             continue
         if _DETAILS_ANY.match(lines[j]):
-            nest += 1
-        elif _DETAILS_CLOSE.match(lines[j]):
-            if nest == 0:
-                break
-            nest -= 1
+            if not _closes_itself(lines, j):
+                stack.append(j)
+        elif _DETAILS_CLOSE.match(lines[j]) and stack:
+            ends[stack.pop()] = j
         j += 1
-    else:
-        return None
-    inner = ([rest] if rest else []) + lines[start:j]
-    head = "<details%s>" % (" open" if m.group(1) else "")
-    if summary is not None:
-        head += "<summary>%s</summary>" % _inline(summary.strip())
-    return "\n".join([head] + _blocks(inner, depth + 1, breaks) + ["</details>"]), j + 1
+    return ends
+
+
+def _closes_itself(lines: List[str], i: int) -> bool:
+    """開きの行か、次の行の summary に </details> がある（1行で閉じた）か。これは文字のまま出し、入れ子にも
+    数えない（数えると、外の折りたたみの閉じを取ってしまう）。"""
+    if _CLOSE_TAG.search(lines[i]):
+        return True
+    following = lines[i + 1] if i + 1 < len(lines) else ""
+    return _SUMMARY.match(following) is not None and _CLOSE_TAG.search(following) is not None
 
 
 def _dedent(line: str, n: int) -> str:

@@ -463,6 +463,7 @@ function load(name, url, force, merge) {
       if (force && name === "left" && pane.node.querySelector("form:not([hidden])")) return true;
       const prepOpen = name === "detail" && force && pane.node.querySelector("details.prep[open]") !== null;
       const nowOpen = name === "now" && pane.node.querySelector("details.now-open[open]") !== null;
+      const folds = name === "detail" && force ? foldStates() : null; // Markdown の折りたたみの開け閉め
       // 会話の中を探した結果の入れ替えなら、打っている途中の欄を戻す（戻る・進むなどでは戻さない）
       const typing = name === "detail" && url === convSearchUrl ? conversationBoxState() : null;
       if (name === "detail") convSearchUrl = "";
@@ -480,6 +481,7 @@ function load(name, url, force, merge) {
       if (folded) folded.open = true; // 束の「開いたまま」も、開いていれば開いたまま
       // タスクのカードの開いていたフォルダーを開き直す（見ていた所へ戻す afterSwap の前に、高さをそろえる）
       if (name === "detail") restoreOpen();
+      if (folds) restoreFolds(folds);
       if (name === "now") ui.now.hidden = !text; // 動いている会話がなければ、束ごと出さない
       // 束より下を見ていれば、束の高さが変わった分だけ動かして、一覧の同じ所に留まる
       const shift = name === "now" && keep !== null && keep > nowHeight ? ui.now.offsetHeight - nowHeight : 0;
@@ -2013,6 +2015,20 @@ function saveOpen(card) {
   delete all[card.dataset.task];
   if (keys.length) all[card.dataset.task] = keys;
   writeOpen(all);
+}
+
+// 右のペインの Markdown の折りたたみ（<details>）の開け閉め。取り直しの入れ替え（Claude が作業していると、カードや
+// 資料は台帳の更新ごとに入れ替わる）の前に覚え、後で戻す。数が変わったら（本文が変わったら）戻さない
+function foldStates() {
+  return Array.from(ui.detail.querySelectorAll(".md details"), (fold) => fold.open);
+}
+
+function restoreFolds(states) {
+  const folds = ui.detail.querySelectorAll(".md details");
+  if (folds.length !== states.length) return;
+  folds.forEach((fold, i) => {
+    if (fold.open !== states[i]) fold.open = states[i];
+  });
 }
 
 // 入れ替えたカードで、覚えていた箱を開き直す（外の箱が閉じていれば、中の箱は開いたまま隠れている）

@@ -81,6 +81,26 @@ class RenderTest(unittest.TestCase):
         self.assertEqual(deep.count("<details>"), 8)
         self.assertEqual(deep.count("</details>"), 8)
 
+    def test_one_line_details_inside_a_fold_stay_text(self):
+        # 1行で閉じた <details>（開きの行か summary の行に </details> がある）は文字のまま。外の折りたたみの閉じを
+        # 取らない
+        for one_line in ("<details><summary>内</summary>x</details>", "<details>\n<summary>内</summary>x</details>"):
+            html = render_markdown("<details>\n<summary>外</summary>\n\n%s\n\n後\n</details>" % one_line)
+            self.assertOnlyKnownMarkup(html)
+            self.assertEqual(html.count("<details>"), 1, html)
+            self.assertTrue(html.startswith("<details><summary>外</summary>\n"), html)
+            self.assertIn("x&lt;/details&gt;</p>", html)
+            self.assertTrue(html.endswith("<p>後</p>\n</details>"), html)
+
+    def test_many_unclosed_details_render_quickly(self):
+        # 閉じのない開きが並んでも、開きごとに文書の終わりまで探し直さない（前は 5000 行で数秒かかった）
+        for text in ("<details>\n" * 5000, "<details>\nx\n" * 5000,
+                     "<details><summary>s</summary>\n" * 5000):
+            started = time.monotonic()
+            html = render_markdown(text)
+            self.assertLess(time.monotonic() - started, 1.0)
+            self.assertNotIn("<details", html)
+
     def test_details_interrupt_a_paragraph(self):
         html = render_markdown("前の段落\n<details><summary>s</summary>\nx\n</details>")
         self.assertEqual(html, "<p>前の段落</p>\n<details><summary>s</summary>\n<p>x</p>\n</details>")

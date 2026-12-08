@@ -842,6 +842,32 @@ class SmallFixesAssetsTest(unittest.TestCase):
         self.assertIn("cursor: pointer", _rule(css, ".md summary"))
         self.assertIn("margin", _rule(css, ".md details"))
 
+    @unittest.skipIf(shutil.which("node") is None, "node がありません")
+    def test_refreshed_cards_keep_markdown_folds_as_they_were(self):
+        # Claude が作業していると、タスクのカードや資料は台帳の更新ごとに取り直して入れ替わる。開いた折りたたみを
+        # 閉じ直さない（閉じたものは閉じたまま）。数が変わったら（本文が変わったら）、そのまま
+        js = _asset("app.js")
+        load = js[js.index("function load(name, url, force, merge)"):js.index("function failPane")]
+        self.assertIn('name === "detail" && force ? foldStates() : null', load)
+        self.assertLess(load.index("foldStates()"), load.index("pane.node.innerHTML = text"))
+        self.assertLess(load.index("pane.node.innerHTML = text"), load.index("restoreFolds(folds)"))
+        self.assertLess(load.index("restoreFolds(folds)"), load.index("afterSwap[name]"))
+        script = ("const ui = { detail: { querySelectorAll: (q) => q === '.md details' ? globalThis.folds : [] } };"
+                  "function foldStates() {\n%s\n}\nfunction restoreFolds(states) {\n%s\n}\n"
+                  % (_function(js, "foldStates"), _function(js, "restoreFolds")) +
+                  "globalThis.folds = [{ open: true }, { open: false }, { open: true }];"
+                  "const states = foldStates();"
+                  "globalThis.folds = [{ open: false }, { open: true }, { open: false }];"
+                  "restoreFolds(states);"
+                  "const same = globalThis.folds.map((f) => f.open);"
+                  "globalThis.folds = [{ open: false }, { open: false }];"
+                  "restoreFolds(states);"
+                  "process.stdout.write(JSON.stringify([states, same, globalThis.folds.map((f) => f.open)]));")
+        out = subprocess.run([shutil.which("node"), "-e", script], capture_output=True, text=True, timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(json.loads(out.stdout), [[True, False, True], [True, False, True], [False, False]])
+
+
 class TabsAssetsTest(unittest.TestCase):
     """右のペインのタブ。"""
 
