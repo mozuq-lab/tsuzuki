@@ -1136,8 +1136,16 @@ function detailChanges(picked) {
     return changes;
   }
   if (picked.dataset.doc) return { d: picked.dataset.doc, c: "" };
-  // 作業用のファイル（タスクのカードの行）は、そのタスクのタブで開く
-  if (picked.dataset.file && state.v === "tasks") return { f: picked.dataset.file, d: "", s: "", c: "" };
+  // 作業用のファイル（タスクのカードの行）は、そのタスクのタブで開く。資料の画面や検索の結果に出したタスクの
+  // カードからは、タスクの画面に移って開く（openTask と同じく、状況の絞り込みは「すべて」）
+  if (picked.dataset.file) {
+    if (state.v === "tasks") return { f: picked.dataset.file, d: "", s: "", c: "" };
+    const card = picked.closest(".task-card");
+    const task = card ? card.dataset.task || "" : "";
+    if (!isTaskName(task)) return null;
+    return { v: "tasks", task: task, f: picked.dataset.file, status: "all", p: "", q: "", s: "", d: "", c: "", t: "",
+      i: "" };
+  }
   return null;
 }
 

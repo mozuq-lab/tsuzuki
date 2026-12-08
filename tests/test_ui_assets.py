@@ -976,6 +976,30 @@ class TabsAssetsTest(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertEqual(json.loads(out.stdout), [[True] * len(ok), [False] * len(bad), "", "", "", "x.sql", False])
 
+    @unittest.skipIf(shutil.which("node") is None, "node がありません")
+    def test_work_files_open_from_task_cards_outside_the_task_screen(self):
+        # 資料の画面や検索の結果でも、task.md の行を選ぶとタスクのカードが出る。その作業用のファイルの名前を
+        # 押すと、タスクの画面に移って、そのタスクのタブで開く（押せる見た目のまま何も起きない、にしない）
+        js = _asset("app.js")
+        functions = ("function isTaskName(name) {\n%s\n}\nfunction detailChanges(picked) {\n%s\n}\n"
+                     % (_function(js, "isTaskName"), _function(js, "detailChanges")))
+        script = functions + (
+            "const pick = (file, task) => ({ dataset: { file: file },"
+            " closest: (sel) => sel === '.task-card' ? { dataset: { task: task } } : null });"
+            "const out = [];"
+            "for (const v of ['docs', 'sessions', 'tasks']) {"
+            "  globalThis.state = { v: v };"
+            "  out.push(detailChanges(pick('sql/a b.sql', '2026-12-08-x')));"
+            "}"
+            "globalThis.state = { v: 'docs' };"
+            "out.push(detailChanges(pick('a.sql', '.hidden')));"
+            "process.stdout.write(JSON.stringify(out));")
+        out = subprocess.run([shutil.which("node"), "-e", script], capture_output=True, text=True, timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        moved = {"v": "tasks", "task": "2026-12-08-x", "f": "sql/a b.sql", "status": "all", "p": "", "q": "", "s": "",
+                 "d": "", "c": "", "t": "", "i": ""}
+        self.assertEqual(json.loads(out.stdout), [moved, moved, {"f": "sql/a b.sql", "d": "", "s": "", "c": ""}, None])
+
     def test_task_tabs_are_kept_per_task(self):
         js = _asset("app.js")
         # タスクの名前は "__proto__" や "constructor" でもよい。組の表はプロトタイプを持たず、自分の鍵だけを見る
