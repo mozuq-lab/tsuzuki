@@ -362,6 +362,40 @@ body:not(.searching) .search-opt { display: none; }
 .children > .more { display: block; width: 100%; text-align: left; padding: .3rem .9rem .3rem 1.9rem; }
 .listnote { padding: .6rem .9rem 1rem; font-size: 11px; color: var(--text-secondary); }  /* 上限で切った一覧の最後 */
 
+/* 中央の一番上：動いている会話の束（あなたの番・動いている・畳んだ開いたまま）。検索中と資料の表示では出さない */
+
+#now { border-bottom: 1px solid var(--border); background: var(--bg-secondary); padding-bottom: .3rem; }
+body.docs #now, body.searching #now { display: none; }
+.now-h {
+  display: block;
+  padding: .45rem .9rem .15rem;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.now-h em { font-style: normal; color: var(--text-primary); }
+.now-open > summary { cursor: pointer; list-style: none; }
+.now-open > summary::-webkit-details-marker { display: none; }
+.now-open > summary::after { content: " ▸"; }
+.now-open[open] > summary::after { content: " ▾"; }
+.now-row { padding: .3rem .9rem .35rem calc(.9rem - 3px); border-left: 3px solid transparent; cursor: pointer; }
+.now-row:hover { background: var(--bg-tertiary); }
+.now-row.turn { border-left-color: var(--warn-border); }
+.now-row .t { display: flex; align-items: baseline; min-width: 0; }
+.now-row .tt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.now-row .t .chip { flex: none; }
+/* 2行目：左に場所・題・時刻、右にボタン（狭ければボタンを下に送る） */
+.now-row .mb {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .2rem .5rem;
+  margin-top: .15rem;
+}
+.now-row .m { flex: 1 1 8rem; min-width: 0; font-size: 11px; color: var(--text-secondary); }
+.now-row .btn { padding-top: .05rem; padding-bottom: .05rem; font-size: 11px; }
+
 /* 中央：タスクの一覧。状況の見出しの下に、題・チケット・段階の印と、
    場所・最後の動き・会話の数・PR・実行中、2行目に次の一手（待ちなら待っていること） */
 
@@ -409,6 +443,7 @@ body:not(.searching) .search-opt { display: none; }
 }
 .badge.headless { background: var(--bg-tertiary); color: var(--text-secondary); }
 .badge.live { background: var(--live-bg); color: var(--live-text); }
+.badge.live.turn { background: var(--warn-bg); color: var(--warn-text); }  /* あなたの番（許可待ち・答え待ち・返事待ち） */
 .badge.gone { background: var(--gone-bg); color: var(--gone-text); }
 .badge.moved { margin: 0 0 0 .3rem; background: var(--bg-tertiary); color: var(--text-secondary); font-weight: 400; }
 .ty {

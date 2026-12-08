@@ -15,7 +15,7 @@ from unittest import mock
 from tsuzuki import cli
 from tsuzuki.vscode_ext import (EXTENSION_ID, REQUEST_MAX_AGE_SECONDS, TERMINAL_NAME, Editor, VSCodeTerminal,
                                 build_vsix, code_cli, editor_for, installed_path, installed_requests_dir,
-                                requests_dir)
+                                installed_version, requests_dir)
 
 ROOT = Path(__file__).resolve().parent.parent
 EXTENSION_JS = ROOT / "src" / "tsuzuki" / "vscode" / "extension.js"
@@ -92,6 +92,16 @@ class RequestTest(TempDir):
         with self.assertRaises(ValueError):
             self.terminal().write("/w", "claude 'a\nb'")
 
+    def test_write_focus(self):
+        t = self.terminal()
+        request_id = t.write_focus([50649])
+        path = t.requests / (request_id + ".json")
+        self.assertEqual(json.loads(path.read_text()), {"focus": [50649]})
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        for bad in ([], [1], [True], ["2"], [0]):
+            with self.assertRaises(ValueError):
+                t.write_focus(bad)
+
     def test_discard(self):
         t = self.terminal()
         request_id = t.write("/w", "claude")
@@ -124,7 +134,8 @@ class EditorTest(TempDir):
         root = self.make_app("TsuzukiTestCursor", {"urlProtocol": "cursor", "dataFolderName": ".cursor",
                                                    "applicationName": "cursor"}, bins=("code", "cursor"))
         editor = editor_for("TsuzukiTestCursor", home)
-        self.assertEqual(editor, Editor("TsuzukiTestCursor", "cursor", ".cursor", str(root / "bin" / "cursor")))
+        self.assertEqual(editor, Editor("TsuzukiTestCursor", "cursor", ".cursor", str(root / "bin" / "cursor"),
+                                        str(self.d / "home" / "Applications" / "TsuzukiTestCursor.app")))
         self.assertEqual(editor.extensions_dir(home), self.d / "home" / ".cursor" / "extensions")
         self.assertEqual(code_cli("TsuzukiTestCursor", home, which=lambda n: "/x/code"),
                          str(root / "bin" / "cursor"))
@@ -137,7 +148,8 @@ class EditorTest(TempDir):
         root = self.make_app("TsuzukiTestOdd", {"urlProtocol": "a b", "dataFolderName": "../x",
                                                 "applicationName": "../../sh"}, bins=("code",))
         self.assertEqual(editor_for("TsuzukiTestOdd", home),
-                         Editor("TsuzukiTestOdd", "vscode", ".vscode", str(root / "bin" / "code")))
+                         Editor("TsuzukiTestOdd", "vscode", ".vscode", str(root / "bin" / "code"),
+                                str(self.d / "home" / "Applications" / "TsuzukiTestOdd.app")))
         self.make_app("TsuzukiTestBroken", "{not json")
         self.assertEqual(editor_for("TsuzukiTestBroken", home), Editor("TsuzukiTestBroken"))
 
@@ -174,6 +186,26 @@ class EditorTest(TempDir):
         (exts / "extensions.json").write_text(json.dumps([{"identifier": {"id": "other.ext"}}]))
         self.assertIsNone(installed_path(vscode, home))
 
+    def test_installed_version_and_focus(self):
+        home = str(self.d / "home")
+        app = self.d / "home" / "Applications" / "Visual Studio Code.app"
+        vscode = Editor("Visual Studio Code", bundle=str(app))
+        self.assertIsNone(installed_version(vscode, home))
+        t = VSCodeTerminal(self.d / "req", home, editor=vscode)
+        self.assertFalse(t.can_focus(str(app)))  # 入っていない
+        folder = self.ext(home, version="0.1.2")
+        (folder / "package.json").write_text(json.dumps({"version": "0.1.2"}))
+        self.assertEqual(installed_version(vscode, home), (0, 1, 2))
+        self.assertFalse(t.can_focus(str(app)))  # /focus を知らない古い版
+        (folder / "package.json").write_text(json.dumps({"version": "0.2.0"}))
+        self.assertTrue(t.can_focus(str(app)))
+        self.assertFalse(t.can_focus("/Applications/Cursor.app"))  # 設定 vscode_app でないアプリ
+        self.assertFalse(VSCodeTerminal(self.d / "req", home, editor=Editor("Visual Studio Code")).can_focus(str(app)))
+        for broken in ("{", json.dumps({"version": "x.y"}), json.dumps({"version": 2}), json.dumps([1])):
+            (folder / "package.json").write_text(broken)
+            self.assertIsNone(installed_version(vscode, home), broken)
+        self.assertEqual(t.focus_uri("a" * 32), "vscode://tsuzuki-local.terminal/focus?id=" + "a" * 32)
+
     def test_installed_requests_dir(self):
         home = str(self.d / "home")
         vscode = Editor("Visual Studio Code")
@@ -199,7 +231,13 @@ const listeners = { si: [], start: [], end: [] };
 const on = (key) => (fn) => { listeners[key].push(fn); return { dispose() { listeners[key] = listeners[key].filter((f) => f !== fn); } }; };
 const fire = (key, e) => listeners[key].slice().forEach((fn) => fn(e));
 let terminal = null;
+// focus の場面：シェルの PID が 10・20・30 のターミナル（30 は PID を返せない）
+const existing = (pid) => ({
+  get processId() { return pid === 30 ? Promise.reject(new Error("gone")) : Promise.resolve(pid); },
+  show(preserveFocus) { log.push(["show-existing", pid, preserveFocus]); },
+});
 const vscode = { window: {
+  terminals: scene === "focus" ? [existing(30), existing(10), existing(20)] : [],
   onDidChangeTerminalShellIntegration: on("si"),
   onDidStartTerminalShellExecution: on("start"),
   onDidEndTerminalShellExecution: on("end"),
@@ -333,6 +371,31 @@ class ExtensionJsTest(TempDir):
                 self.assertIn(message, out["error"])
                 if req is not None:
                     self.assertFalse(file.exists())  # 使えない依頼も消す
+
+    def test_focus_shows_the_terminal_of_the_shell(self):
+        path = self.request("d" * 32, {"focus": [20, 99]})
+        out = self.run_js("id=" + "d" * 32, "/focus", scene="focus")
+        self.assertIsNone(out["error"])
+        self.assertEqual(out["calls"], [["show-existing", 20, False]])  # 選ぶだけで、ターミナルを作らない
+        self.assertFalse(path.exists())
+        self.request("e" * 32, {"focus": [77]})
+        out = self.run_js("id=" + "e" * 32, "/focus", scene="focus")
+        self.assertEqual((out["calls"], out["error"]), ([], None))  # 合うものがなければ何もしない
+
+    def test_focus_refuses_bad_requests(self):
+        for rid, body in (("a" * 32, {"focus": []}), ("b" * 32, {"focus": [1]}), ("c" * 32, {"focus": ["10"]}),
+                          ("d" * 32, {"focus": list(range(2, 12))}), ("e" * 32, {"cwd": str(self.work)})):
+            with self.subTest(body=body):
+                path = self.request(rid, body)
+                out = self.run_js("id=" + rid, "/focus", scene="focus")
+                self.assertEqual(out["calls"], [])
+                self.assertIn("中身が正しくありません", out["error"])
+                self.assertFalse(path.exists())
+        # ターミナルを選ぶ依頼を /run で開いても、ターミナルは作らない
+        self.request("f" * 32, {"focus": [10]})
+        out = self.run_js("id=" + "f" * 32, "/run", scene="focus")
+        self.assertEqual(out["calls"], [])
+        self.assertIn("中身が正しくありません", out["error"])
 
     def test_missing_config(self):
         (self.ext_dir / "tsuzuki.json").unlink()

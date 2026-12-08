@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Any, BinaryIO, Callable, Dict, FrozenSet, Iterator, List, Optional, Sequence, Tuple
 from urllib.parse import parse_qs, unquote
 
-from tsuzuki import taskprep, taskviews, ui_render, ui_tasks, views
+from tsuzuki import focus as focusing, now as present, taskprep, taskviews, ui_now, ui_render, ui_tasks, views
 from tsuzuki.config import (Config, ConfigError, normalize_tasks_root_input, normalize_ticket_url, read_config,
                             resolve_tasks_root, write_tasks_root, write_ticket_url)
 from tsuzuki.export import display_path, readme_is_current, readme_section, rule_line, template_text
@@ -160,6 +160,9 @@ TASKS_ROOT_MISSING = ("今の置き場所のタスク %d件は、新しい置き
 TICKET_URL_RESET = "チケットのリンク先を、リポジトリの Issue に戻しました"
 LINK_SET = {"add": "タスクに足しました", "remove": "タスクから外しました"}
 PIN_SET = {True: "印を付けました", False: "印を外しました"}
+SEEN_SET = "見たことにしました"
+SEEN_STALE = "この会話の状態が変わりました。読み直します"
+SEEN_BUSY = "台帳がふさがっていて、書けませんでした。少し待ってから、もう一度押してください"
 NOT_TASK_DOC = "このタスクの資料ではありません"
 TASK_STATUSES = ("open", "done", "all")  # 一覧と左の状況の絞り込み（空は open）
 # http.server が自分で返す誤り（壊れた要求、知らない方法など）の文
@@ -206,6 +209,9 @@ class App:
         self._cache = OrderedDict()  # type: OrderedDict[Tuple[Any, ...], Tuple[float, SearchResult]]
         self._cache_lock = threading.Lock()
         self._generation = 0  # 更新が終わるたびに増やす（更新の前に始めた検索の結果は覚えない）
+        self.wall = time.time  # 束の状態の時刻（返事待ちの期限）に使う
+        self._seen = None  # type: Optional[Dict[str, int]]  # 見たこと（now.read_seen）。初めて使うときに読む
+        self._seen_version = 0  # 見たことを書くたびに増やす（書く前に読み始めた古い値で、写しを上書きしない）
 
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
@@ -218,7 +224,49 @@ class App:
             conn.close()
 
     def live(self) -> Dict[str, LiveSession]:
-        return live_sessions(self.claude_dir)
+        """動いている会話。それぞれに状態（now.annotate）を付ける。台帳で入力のない会話は返事待ちにしない。"""
+        live = live_sessions(self.claude_dir)
+        if not live:
+            return live
+        with self.connect() as conn:
+            talked = present.talked_ids(conn, list(live))
+        return present.annotate(live, now=self.wall(), seen=self.seen(), talked=talked)
+
+    def seen(self) -> Dict[str, int]:
+        """見たこと。台帳の meta から読んだ写しで、状態の確かめ（status）のたびと、書いたときに読み直す
+        （同じ台帳のほかの Tsuzuki が書いた分にも、そこで追いつく）。"""
+        with self.lock:
+            if self._seen is not None:
+                return dict(self._seen)
+        with self.connect() as conn:
+            return self.reload_seen(conn)
+
+    def reload_seen(self, conn: sqlite3.Connection) -> Dict[str, int]:
+        """台帳から読み直して写しにする。読んでいる間にこのサーバーが書いていれば、写しは書いた方のまま。"""
+        with self.lock:
+            version = self._seen_version
+        seen = present.read_seen(conn)
+        with self.lock:
+            if self._seen_version != version and self._seen is not None:
+                return dict(self._seen)
+            self._seen = dict(seen)
+        return seen
+
+    def mark_seen(self, session_id: str, at: int, live: Dict[str, LiveSession]) -> None:
+        """見たことを台帳に書き、写しにする。台帳の meta を1つ書くだけなので、更新（update_lock）は待たない
+        （台帳がふさがっていれば、busy_timeout の間だけ待つ）。"""
+        with self.connect() as conn:
+            present.mark_seen(conn, session_id, at, live)
+            seen = present.read_seen(conn)
+        with self.lock:
+            self._seen_version += 1
+            self._seen = dict(seen)
+
+    def now_items(self, conn: sqlite3.Connection, live: Optional[Dict[str, LiveSession]] = None,
+                  seen: Optional[Dict[str, int]] = None) -> List[present.NowItem]:
+        """束の項目（題を付ける前）。"""
+        return present.collect(conn, self.live() if live is None else live, now=self.wall(),
+                               seen=self.seen() if seen is None else seen)
 
     def vscode_terminal(self) -> VSCodeTerminal:
         """VS Code の統合ターミナルへの依頼の書き先（<台帳>/vscode-requests）。"""
@@ -303,10 +351,12 @@ class App:
         with self.connect() as conn:
             meta = {key: get_meta(conn, key) or None for key in ("last_update_at", "format_warning", "source_warning")}
             counts = views.ledger_counts(conn)
+            items = self.now_items(conn, live_sessions(self.claude_dir), self.reload_seen(conn))
         return {"last_update_at": meta["last_update_at"],
                 "indexing": {"done": progress[0], "total": progress[1]} if running and progress else None,
                 "format_warning": meta["format_warning"], "source_warning": meta["source_warning"],
-                "errors": [error] if error else list(report.errors) if report else [], "counts": counts}
+                "errors": [error] if error else list(report.errors) if report else [], "counts": counts,
+                "now": {"turn": present.turn_count(items), "sig": present.signature(items)}}
 
     # 検索
 
@@ -781,6 +831,15 @@ def _conversation_part(conn: sqlite3.Connection, session_id: str, terms: List[st
     return ui_render.frag_conversation_part(window, terms=terms, side=side, hit_turns=hits)
 
 
+def _frag_now(app: App, conn: sqlite3.Connection, _: None, p: _Params) -> str:
+    """一覧の上の「あなたの番」の束。題と場所は台帳のセッションから、タスクは結び付きから付ける。"""
+    items = app.now_items(conn)
+    rows = views.session_rows(conn, [it.session_id for it in items], live={})
+    present.decorate(conn, items, labels={k: r.place_label for k, r in rows.items()},
+                     titles={k: r.title for k, r in rows.items()})
+    return ui_now.frag_now(items, now=app.wall())
+
+
 def _frag_task_filters(app: App, conn: sqlite3.Connection, _: None, p: _Params) -> str:
     """左の状況・場所・共通の資料。場所の数は選んだ状況のタスクで数え、選んだ場所は 0件でも出す。"""
     status, place = _task_status(p), p.number("place")
@@ -932,7 +991,7 @@ _FRAGMENTS = {
     "/frag/place/": ("number", _frag_place), "/frag/doc/": ("number", _frag_doc),
     "/frag/task-filters": (None, _frag_task_filters), "/frag/tasks": (None, _frag_tasks),
     "/frag/task/": ("task", _frag_task), "/frag/new-task": (None, _frag_new_task),
-    "/frag/task-settings/": ("task", _frag_task_settings),
+    "/frag/task-settings/": ("task", _frag_task_settings), "/frag/now": (None, _frag_now),
 }  # type: Dict[str, Tuple[Optional[str], Callable[..., str]]]
 
 
@@ -945,6 +1004,42 @@ def _api_resume(app: App, data: Dict[str, Any]) -> Dict[str, Any]:
     with app.connect() as conn:
         return _outcome(resume(conn, session_id, how, cfg=app.cfg, live=app.live(), confirm=confirm,
                                runner=app.runner, sleep=app.sleep, terminal=app.vscode_terminal()))
+
+
+def _api_focus(app: App, data: Dict[str, Any]) -> Dict[str, Any]:
+    """動いている会話の窓を前に出す（focus.py）。返事待ちの会話なら、見たことにする。"""
+    session_id = _text_field(data, "session_id")
+    live = app.live()
+    s = live.get(session_id)
+    workspace = None
+    if s is not None:
+        with app.connect() as conn:
+            task = present.linked_tasks(conn, [session_id]).get(session_id)
+            workspace = _task_workspace(app, conn, task["name"]) if task is not None else None
+    out = focusing.focus(s, cfg=app.cfg, terminal=app.vscode_terminal(), workspace=workspace, runner=app.runner,
+                         sleep=app.sleep)
+    if out.ok and s is not None and s.state == present.REPLY and s.status_at is not None:
+        try:
+            app.mark_seen(session_id, present.ms(s.status_at), live)
+        except sqlite3.Error:
+            pass  # 窓は出せた。見たことは「見た」で付けられる
+    return _outcome(out)
+
+
+def _api_now_seen(app: App, data: Dict[str, Any]) -> Dict[str, Any]:
+    """返事待ちの会話を見たことにする（その時刻に始まった返事待ちだけ。状態が変わっていれば何もしない）。"""
+    session_id, at = _text_field(data, "session_id"), data.get("at")
+    if isinstance(at, bool) or not isinstance(at, int):
+        raise _HttpError(400, BAD_REQUEST % "at")
+    live = app.live()
+    s = live.get(session_id)
+    if s is None or s.state != present.REPLY or present.ms(s.status_at) != at:
+        return {"ok": False, "needs_confirm": False, "message": SEEN_STALE}
+    try:
+        app.mark_seen(session_id, at, live)
+    except sqlite3.OperationalError:  # busy_timeout を過ぎても、台帳がふさがっていた
+        return {"ok": False, "needs_confirm": False, "message": SEEN_BUSY}
+    return {"ok": True, "needs_confirm": False, "message": SEEN_SET}
 
 
 def _task_workspace(app: App, conn: sqlite3.Connection, task: str) -> Optional[str]:
@@ -1543,6 +1638,7 @@ _ACTIONS = {"/api/resume": _api_resume, "/api/open": _api_open, "/api/open-place
             "/api/task-prep": _api_task_prep,
             "/api/task-conversation": _api_task_conversation, "/api/task-trash": _api_task_trash,
             "/api/task-copy-doc": _api_task_copy_doc, "/api/task-pin": _api_task_pin,
+            "/api/focus": _api_focus, "/api/now-seen": _api_now_seen,
             }  # type: Dict[str, Callable[[App, Dict[str, Any]], Dict[str, Any]]]
 
 

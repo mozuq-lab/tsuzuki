@@ -12,6 +12,11 @@ const VIEWS = ["tasks", "sessions", "docs"];
 const STATUSES = ["", "done", "all"]; // 状況の絞り込み。"" は進行中と待ち（既定）
 const NO_PLACE = "0"; // タスクの表示の「場所なし」（台帳の場所の ID は 1 から）
 const NEW_TASK_URL = "/frag/new-task";
+const NOW_URL = "/frag/now"; // 一覧の上の、動いている会話の束
+// 追随で取り直す右のペイン：タスクのカード・状況カード・資料（場所の概要は、開いた一覧が閉じるので取り直さない）
+const FOLLOW_PREFIXES = ["/frag/task/", "/frag/card/", "/frag/doc/"];
+// 資料の表示の、結び付いた会話の行（ui_render.frag_doc。中に div を持たない）
+const DOC_LINK_ROW = /<div class="link" data-session="[^"]*">[\s\S]*?<\/div>/g;
 const DAY_CHOICES = ["7", "30", "90", "all"];
 const DEFAULT_DAYS = "30";
 const ROLES = ["user", "assistant"];
@@ -111,7 +116,9 @@ const ui = {
   banner: byId("banner"),
   paneLeft: byId("pane-left"),
   left: byId("left"),
-  list: byId("pane-list"),
+  list: byId("pane-list"), // 中央の列（スクロールする箱）。中に束（now）と一覧（listBox）がある
+  now: byId("now"),
+  listBox: byId("list"),
   detail: byId("pane-detail"),
   toast: byId("toast"),
   confirm: byId("confirm"),
@@ -133,7 +140,8 @@ const ui = {
 // 各ペインに入っている断片。url が同じなら取り直さない（取りに行っている途中なら、その結果を待つ）
 const panes = {
   left: { node: ui.left, url: null, html: null, promise: null, abort: null },
-  list: { node: ui.list, url: null, html: null, promise: null, abort: null },
+  now: { node: ui.now, url: null, html: null, promise: null, abort: null },
+  list: { node: ui.listBox, url: null, html: null, promise: null, abort: null },
   detail: { node: ui.detail, url: null, html: null, promise: null, abort: null },
 };
 
@@ -144,6 +152,8 @@ let renderCount = 0; // 新しい描画が始まったら、古い描画の続�
 let searchTimer = 0;
 let toastTimer = 0;
 let lastUpdate; // /api/status の last_update_at（変わったら一覧を取り直す）
+let lastNowSig; // /api/status の now.sig（動いている会話の状態が変わったら、束と一覧を取り直す）
+let shownTurn = -1; // アプリに送った「あなたの番」の数
 let lastStatus = null;
 let reading = false; // 会話を読むときに中央の列を畳んでいるか
 let marks = []; // 会話の止まる所：一致したターンの <mark>（印のないターンは、そのターンの最初の要素）
@@ -316,6 +326,7 @@ async function render() {
   await load("list", listUrl(st));
   if (count !== renderCount) return;
   markSelection("changed");
+  load("now", NOW_URL);
   load("left", leftUrl(st)).then(syncSelects);
   const url = detailUrl(st);
   if (url === null) {
@@ -413,8 +424,9 @@ function detailUrl(st) {
 }
 
 // 断片を取りに行き、ペインに入れる。force なら同じ URL でも取り直す（中身が変わっていなければ入れ替えない）。
+// merge（取り直しのときだけ）は、前と今の断片を受け取り、全体を入れ替えずに済ませたら true を返す。
 // 入れ替えたら、そのペインの後始末（afterSwap）を行う。
-function load(name, url, force) {
+function load(name, url, force, merge) {
   const pane = panes[name];
   if (!force && pane.url === url && pane.promise) return pane.promise;
   if (pane.abort) pane.abort.abort();
@@ -430,24 +442,32 @@ function load(name, url, force) {
         failPane(name, failureText(res.status, text));
         return false;
       }
-      if (force && text === pane.html) return true;
+      if (force && (text === pane.html || (merge && merge(pane.html, text)))) return true;
       // 取り直しの入れ替えで、左の列の入力欄（開いているもの）の入力を消さない。閉じたあとの取り直しで追いつく
       if (force && name === "left" && pane.node.querySelector("form:not([hidden])")) return true;
       const prepOpen = name === "detail" && force && pane.node.querySelector("details.prep[open]") !== null;
+      const nowOpen = name === "now" && pane.node.querySelector("details.now-open[open]") !== null;
       // 会話の中を探した結果の入れ替えなら、打っている途中の欄を戻す（戻る・進むなどでは戻さない）
       const typing = name === "detail" && url === convSearchUrl ? conversationBoxState() : null;
       if (name === "detail") convSearchUrl = "";
       // 取り直しの入れ替え（印を付けたあとなど）では、見ていた所に留まる。WebKit（アプリ）は innerHTML を
       // 入れ替えると箱のスクロールを 0 に戻すので、前の位置を覚えて、高さをそろえた後に戻す
-      const keep = force ? pane.node.scrollTop : null;
+      const box = name === "list" || name === "now" ? ui.list : pane.node; // 中央の列は外の箱が動く
+      const keep = force ? box.scrollTop : null;
+      const nowHeight = name === "now" ? ui.now.offsetHeight : 0;
       pane.html = text;
       pane.node.innerHTML = text; // 断片はサーバーがエスケープ済み
       if (typing) restoreConversationBox(typing);
       const prep = prepOpen ? pane.node.querySelector("details.prep") : null;
       if (prep) prep.open = true; // 開いていた「Claude で使う準備」は、取り直しの入れ替えでも開いたままにする
+      const folded = nowOpen ? pane.node.querySelector("details.now-open") : null;
+      if (folded) folded.open = true; // 束の「開いたまま」も、開いていれば開いたまま
       // タスクのカードの開いていたフォルダーを開き直す（見ていた所へ戻す afterSwap の前に、高さをそろえる）
       if (name === "detail") restoreOpen();
-      if (keep !== null) pane.node.scrollTop = keep;
+      if (name === "now") ui.now.hidden = !text; // 動いている会話がなければ、束ごと出さない
+      // 束より下を見ていれば、束の高さが変わった分だけ動かして、一覧の同じ所に留まる
+      const shift = name === "now" && keep !== null && keep > nowHeight ? ui.now.offsetHeight - nowHeight : 0;
+      if (keep !== null) box.scrollTop = keep + shift;
       afterSwap[name](Boolean(force));
       return true;
     } catch (error) {
@@ -465,6 +485,10 @@ function failPane(name, message) {
   pane.url = null; // 次の描画で取り直す
   pane.html = null;
   pane.node.textContent = "";
+  if (name === "now") {
+    pane.node.hidden = true; // 束は読めなければ出さない（次の状態の確かめで取り直す）
+    return;
+  }
   pane.node.append(element("div", "empty", message));
   if (name === "detail") setupDetail();
 }
@@ -487,9 +511,12 @@ const afterSwap = {
   left() {
     syncSelects();
   },
+  now() {
+    refreshSince();
+  },
   detail(refreshed) {
     if (!refreshed) ui.detail.scrollTop = 0; // 取り直したとき（タスクに書いたあと）は、見ていた所に留まる
-    setupDetail();
+    setupDetail(refreshed);
     showMadeTask();
     labelActiveTab(); // 取り直したとき（設定で題を変えたあとなど）も、題を合わせる
     if (refreshed) return;
@@ -994,6 +1021,9 @@ const ACTIONS = {
   "dir-toggle": (row) => toggleDir(row),
   "bundle-more": (button) => toggleMore(button),
   "new-task": () => openNewTask(),
+  // 一覧の上の束
+  "now-focus": (button) => focusSession(button),
+  "now-seen": (button) => markSeen(button),
   // セッションのカードと検索・資料の行から
   "task-open": (button) => openTask(button.dataset.task),
   "task-link": (button) => linkToTask(button),
@@ -1026,6 +1056,11 @@ function onClick(event) {
     switchView(view.dataset.view);
     return;
   }
+  const nowRow = target.closest(".now-row");
+  if (nowRow) {
+    openNow(nowRow);
+    return;
+  }
   const picked = target.closest("[data-session], [data-doc], [data-place], [data-kind], [data-status], [data-task]");
   // 状況カードとタスクのカードの外枠は選ばない（カードの中の選ぶ欄を押したときなど）
   if (!picked || picked.classList.contains("card") || picked.classList.contains("task-card")) return;
@@ -1038,6 +1073,32 @@ function onClick(event) {
   } else if (ui.detail.contains(picked)) {
     openFromDetail(picked);
   }
+}
+
+// 束の行：タスクの表示でタスクに結び付いた会話ならそのタスクのカード、ほかはセッションの表示の状況カード
+function openNow(row) {
+  const session = row.dataset.now || "";
+  if (!SESSION_ID.test(session)) return;
+  const task = row.dataset.nowTask || "";
+  if (state.v === "tasks" && isTaskName(task)) {
+    openTask(task);
+    return;
+  }
+  go({ v: "sessions", s: session, p: "", q: "", d: "", c: "", t: "", cq: "", i: "" }, true);
+}
+
+// 「窓へ移る」：その会話の窓を前に出す（返事待ちなら、サーバーが見たことにする）
+async function focusSession(button) {
+  const answer = await act("/api/focus", { session_id: button.dataset.now });
+  if (answer) pollStatus();
+}
+
+// 「見た」：返事待ちを、あなたの番から外す（次に応答が終わったら、また数える）
+async function markSeen(button) {
+  const answer = await postWrite("/api/now-seen", { session_id: button.dataset.now, at: Number(button.dataset.at) });
+  if (!answer) return;
+  if (answer.message) toast(answer.message);
+  pollStatus();
 }
 
 // 右のペインの中のつながり・時系列・子・資料の行から移る（戻る操作で戻れる）
@@ -1342,7 +1403,8 @@ function refreshMarks() {
 }
 
 // 右のペインを入れ替えたあと：資料の Mermaid の図を描き始める。会話なら、目的のターンへ移り、一致の数を出す
-function setupDetail() {
+// refreshed（取り直しの入れ替え）なら、資料の検索の印へは送らない（見ていた所に留まる）
+function setupDetail(refreshed) {
   mermaidFrames = []; // 前の表示の枠は、ペインを入れ替えたときに消えている
   setupMermaid();
   markWideCode();
@@ -1360,7 +1422,7 @@ function setupDetail() {
   const conv = ui.detail.querySelector(".conv");
   if (!conv) {
     setReading(false);
-    const docMark = ui.detail.querySelector(".doc-view .md mark"); // 資料の最初の印へ送る（印がなければ送らない）
+    const docMark = refreshed ? null : ui.detail.querySelector(".doc-view .md mark"); // 資料の最初の印へ送る
     if (docMark) docMark.scrollIntoView({ block: "center" });
     return;
   }
@@ -2133,6 +2195,7 @@ async function pollStatus() {
     data = await res.json();
   } catch (error) {
     ui.status.textContent = "サーバーにつながりません";
+    showTurn(0); // 分からない数は出さない
     return;
   }
   lastStatus = data;
@@ -2144,9 +2207,47 @@ async function pollStatus() {
   }
   showCounts();
   showBanner([data.format_warning, data.source_warning].concat(data.errors || []));
-  // 更新の時刻は更新が終わったときに変わる。更新の間は、読み終えたセッションから出すよう毎回取り直す
-  if (lastUpdate !== undefined && (data.last_update_at !== lastUpdate || indexing)) refresh();
+  const now = data.now || { turn: 0, sig: "" };
+  showTurn(now.turn);
+  refreshSince();
+  // 更新の時刻は更新が終わったときに変わる。更新の間は、読み終えたセッションから出すよう毎回取り直す。
+  // 動いている会話の状態が変わったとき（束の印が変わったとき）も取り直す
+  const updated = lastUpdate !== undefined && (data.last_update_at !== lastUpdate || indexing);
+  const moved = lastNowSig !== undefined && now.sig !== lastNowSig;
+  if (updated || moved) refresh(!indexing);
   lastUpdate = data.last_update_at;
+  lastNowSig = now.sig;
+}
+
+// 「あなたの番」の数を、ページの題（ブラウザのタブ）と、アプリの Dock のアイコンに出す
+function showTurn(turn) {
+  const count = Math.max(0, Number(turn) || 0);
+  document.title = count ? "(" + count + ") Tsuzuki" : "Tsuzuki";
+  if (count === shownTurn) return;
+  shownTurn = count;
+  try {
+    window.webkit.messageHandlers.tsuzukiBadge.postMessage(String(count));
+  } catch (error) {
+    /* ブラウザでは何もしない（アプリのときだけ、Dock のアイコンに数を出す） */
+  }
+}
+
+// 束の時刻の文を書き直す（サーバーの ui_now.since_text と同じ書き方）
+function refreshSince() {
+  for (const node of ui.now.querySelectorAll("[data-since]")) {
+    const text = sinceText(Number(node.dataset.since));
+    if (text && node.textContent !== text) node.textContent = text;
+  }
+}
+
+function sinceText(atMs) {
+  if (!atMs) return "";
+  const minutes = Math.max(0, Math.floor((Date.now() - atMs) / 60000));
+  if (minutes < 1) return "1分以内";
+  if (minutes < 60) return minutes + "分前から";
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return hours + "時間前から";
+  return Math.floor(hours / 24) + "日前から";
 }
 
 function showCounts() {
@@ -2164,14 +2265,57 @@ function showBanner(lines) {
   ui.banner.hidden = !shown.length;
 }
 
-// 台帳が更新されたら、選んだものを保ったまま一覧（と左の数）を取り直す
-async function refresh() {
+// 台帳が更新されたら、選んだものを保ったまま一覧（と左の数・束）を取り直す。follow なら右のペインも
+// 取り直して、開いているカード・資料をファイルに追いつかせる（followDetail）
+async function refresh(follow) {
   if (panes.list.abort) await panes.list.promise; // 描画が一覧を取りに行っている途中なら、取り消さずに待つ
   const st = state;
+  load("now", NOW_URL, true);
   const listed = await load("list", listUrl(st), true);
   if (st !== state || !listed) return;
   load("left", leftUrl(st), true);
-  if (panes.detail.url === "") render(); // まだ何も選んでいなければ（台帳が空だったときなど）、最初の行を選ぶ
+  if (panes.detail.url === "") {
+    render(); // まだ何も選んでいなければ（台帳が空だったときなど）、最初の行を選ぶ
+    return;
+  }
+  if (follow) followDetail(st);
+}
+
+// 右のペインを取り直す（中身が同じなら入れ替えず、入れ替えるときは見ていた所に留まる）。会話の画面、入力欄
+// （新しいタスク・設定・開いた待ちの欄など）、入力中の欄、選んでいる文字、書く操作の途中は、取り直さない。
+// タスクのカードのチェックは付け直す（reloadTasks と同じ）
+async function followDetail(st) {
+  const url = panes.detail.url;
+  // 右の断片を取りに行っている途中（行を押した直後など）は、その読み込みを横取りしない
+  if (!url || panes.detail.abort || url !== detailUrl(st) || writing) return;
+  if (!FOLLOW_PREFIXES.some((prefix) => url.startsWith(prefix))) return;
+  if (ui.detail.querySelector(".conv, form:not([hidden])")) return;
+  const active = document.activeElement;
+  if (active && ui.detail.contains(active) && /^(INPUT|SELECT|TEXTAREA)$/.test(active.tagName)
+      && active.type !== "checkbox") return;
+  const selection = window.getSelection();
+  if (selection && !selection.isCollapsed && ui.detail.contains(selection.anchorNode)) return;
+  const picked = new Set(Array.from(ui.detail.querySelectorAll("input.pick:checked"), (box) => box.dataset.copy));
+  await load("detail", url, true, url.startsWith("/frag/doc/") ? followDocument : null);
+  if (st !== state) return;
+  for (const box of ui.detail.querySelectorAll("input.pick")) {
+    if (!box.disabled && picked.has(box.dataset.copy)) box.checked = true;
+  }
+}
+
+// 資料の表示の取り直し：結び付いた会話の行（状態の印がよく変わる）のほかが同じなら、本文（HTML の枠・Mermaid の
+// 図・検索の印）は入れ替えず、その行だけを差し替える。行の数が変わったときと、本文や見出しが変わったときは、
+// 全体を入れ替える（false）
+function followDocument(before, after) {
+  if ((before || "").replace(DOC_LINK_ROW, "") !== after.replace(DOC_LINK_ROW, "")) return false;
+  const fresh = document.createElement("template");
+  fresh.innerHTML = after; // 断片はサーバーがエスケープ済み
+  const shown = ui.detail.querySelectorAll(".doc-view > .link");
+  const next = fresh.content.querySelectorAll(".doc-view > .link");
+  if (shown.length !== next.length) return false;
+  shown.forEach((row, i) => row.replaceWith(next[i]));
+  panes.detail.html = after;
+  return true;
 }
 
 async function reindex() {

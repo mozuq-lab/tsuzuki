@@ -82,7 +82,7 @@ def day(ts: str) -> str:
 def row(**kw) -> SessionRow:
     values = dict(id=S1, title="作業の続き", kind="interactive", place_id=4, place_display="dev/w", ended_at=t(10),
                   n_prompts=3, n_children=0, prs=[], summary="要約です。", summary_is_recap=True, live=False,
-                  transcript_exists=True, place_label="w")
+                  transcript_exists=True, place_label="w", live_label="")
     values.update(kw)
     return SessionRow(**values)
 
@@ -90,7 +90,8 @@ def row(**kw) -> SessionRow:
 def detail(**kw) -> SessionDetail:
     values = dict(id=S1, title="作業の続き", kind="interactive", place_id=4, place_display="dev/w", ended_at=t(60),
                   n_prompts=3, n_children=0, prs=[], summary="要約です。", summary_is_recap=True, live=False,
-                  transcript_exists=True, place_label="w", branch="main", started_at=t(0), n_agents=0, recap=None,
+                  transcript_exists=True, place_label="w", live_label="", branch="main", started_at=t(0), n_agents=0,
+                  recap=None,
                   recap_at=t(50),
                   prompts_after_recap=0, first_prompt="最初の依頼の文", last_prompt="最後の依頼の文",
                   last_reply="最後の応答の文", cwd="/w", docs=[], docs_total=0, relations=[], children_total=0,

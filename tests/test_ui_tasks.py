@@ -81,7 +81,7 @@ def make_row(**kw) -> TaskRow:
 def session_row(**kw) -> SessionRow:
     values = dict(id=S1, title="結合テストの失敗を直す", kind="interactive", place_id=4, place_display="dev/web-app",
                   ended_at=t(60 * 24 * 21), n_prompts=3, n_children=0, prs=[], summary="", summary_is_recap=False,
-                  live=False, transcript_exists=True, place_label="web-app")
+                  live=False, transcript_exists=True, place_label="web-app", live_label="")
     values.update(kw)
     return SessionRow(**values)
 

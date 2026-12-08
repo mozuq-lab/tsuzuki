@@ -14,6 +14,7 @@ from tsuzuki.relations import PRECEDENCE
 from tsuzuki.render import render_markdown, render_pre
 from tsuzuki.resume import is_session_id, resume_command, resume_cwd
 from tsuzuki.retention import DAY_SECONDS, iso_utc
+from tsuzuki.now import label_of
 from tsuzuki.sources.live import LiveSession
 from tsuzuki.sources.transcript import AssistantText, ToolUse, UserPrompt, extract_events, iter_lines, tool_summary
 from tsuzuki.tasks import TASK_MD, within
@@ -63,6 +64,7 @@ class SessionRow:
     live: bool
     transcript_exists: bool
     place_label: str  # 場所の短い名前（places.short_labels）。place_display は表示名の全体
+    live_label: str  # 動いていれば、その状態の印（now.label_of。許可待ち・返事待ち・動作中など）。いなければ空
 
 
 @dataclass
@@ -510,7 +512,7 @@ def _row_values(r: Dict[str, Any], prs: List[str], live: Dict[str, LiveSession],
                 place_display=r["place_display"], ended_at=r["ended_at"], n_prompts=r["n_prompts"],
                 n_children=r["n_children"], prs=prs, summary=summary, summary_is_recap=is_recap,
                 live=r["id"] in live, transcript_exists=bool(r["transcript_exists"]),
-                place_label=_label(labels, r["place_display"]))
+                place_label=_label(labels, r["place_display"]), live_label=label_of(live.get(r["id"])))
 
 
 def _prs(conn: sqlite3.Connection, ids: Sequence[str]) -> Dict[str, List[str]]:

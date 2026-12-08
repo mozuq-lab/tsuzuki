@@ -899,8 +899,9 @@ class ServerTest(ServerCase):
 
     def test_status_fields(self):
         st = self.status()
-        self.assertEqual(sorted(st), ["counts", "errors", "format_warning", "indexing", "last_update_at",
+        self.assertEqual(sorted(st), ["counts", "errors", "format_warning", "indexing", "last_update_at", "now",
                                       "source_warning"])
+        self.assertEqual(st["now"]["turn"], 0)
         self.assertRegex(st["last_update_at"], r"^\d{4}-\d\d-\d\dT")
         self.assertEqual(st["counts"], {"interactive": 1, "headless": 2, "documents": 2})
         self.assertEqual((st["indexing"], st["format_warning"], st["source_warning"], st["errors"]),
@@ -2308,6 +2309,104 @@ class TaskServerTest(ServerCase):
         with self.db() as conn:
             displays = {r[0] for r in conn.execute("SELECT display FROM places")}
         self.assertTrue({"タスク", "共通の資料"} <= displays, displays)
+
+
+class NowServerTest(ServerCase):
+    """「あなたの番」の束（/frag/now・/api/status の now・/api/focus・/api/now-seen）。動いている会話は、
+    このテストのプロセス（os.getpid()）として書く。ps の表は偽物で、このプロセスを Terminal の中に置く。"""
+
+    PS = ("    1     0 ??       /sbin/launchd\n"
+          "  800     1 ??       /System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal\n"
+          "  801   800 ttys002  -zsh\n"
+          "{pid}   801 ttys002  claude\n")
+
+    tab = b"found\n"  # Terminal のスクリプトの答え（その会話のタブがあったか）
+
+    def runner(self, args, **kw):
+        self.calls.append(args)
+        proc = Proc(0)
+        proc.stdout = self.PS.format(pid=os.getpid()).encode("utf-8") if args[0] == "ps" else self.tab
+        proc.stderr = b""
+        return proc
+
+    def live(self, status="idle", minutes_ago=5, **extra):
+        at = int((time.time() - minutes_ago * 60) * 1000)
+        self.fake.live(os.getpid(), S1, self.proj, status, statusUpdatedAt=at, entrypoint="cli", **extra)
+        return at
+
+    def test_status_counts_your_turn_and_changes_the_signature(self):
+        self.assertEqual(self.status()["now"]["turn"], 0)
+        empty = self.status()["now"]["sig"]
+        self.live("busy")
+        busy = self.status()["now"]
+        self.assertEqual(busy["turn"], 0)
+        self.assertNotEqual(busy["sig"], empty)
+        self.live("waiting", waitingFor="permission prompt")
+        self.assertEqual(self.status()["now"]["turn"], 1)
+        self.live("idle", minutes_ago=60 * 25)  # 1日より前に応答が終わった：開いたまま
+        self.assertEqual(self.status()["now"]["turn"], 0)
+
+    def test_fragment(self):
+        self.assertEqual(self.get("/frag/now", cookie=True).body, "")  # 動いている会話がない
+        at = self.live("idle")
+        body = self.get("/frag/now", cookie=True).body
+        self.assertIn("あなたの番 <em>1</em>", body)
+        self.assertIn('data-now="%s"' % S1, body)
+        self.assertIn('<span class="badge live turn">返事待ち</span>', body)
+        self.assertIn("引き継ぎ資料を作って", body)  # 台帳のセッションの題
+        self.assertIn('data-action="now-seen"', body)
+        self.assertIn('data-at="%d"' % at, body)
+        self.assertNotIn("data-session", body)  # 一覧の行を選ぶ処理に拾われない
+        self.assertEqual(self.get("/frag/now", cookie=False).status, 403)
+        # 一覧の印も状態になる
+        listed = self.get("/frag/list?days=all", cookie=True).body
+        self.assertIn('<span class="badge live turn">返事待ち</span>', listed)
+
+    def test_focus(self):
+        r = self.action("/api/focus", {"session_id": S1})
+        self.assertEqual(r.json()["message"], "この会話は、もう動いていません")
+        at = self.live("idle")
+        # その会話のタブが見つからなければ、見たことにしない
+        self.tab = b"missing\n"
+        self.assertFalse(self.action("/api/focus", {"session_id": S1}).json()["ok"])
+        self.assertEqual(self.status()["now"]["turn"], 1)
+        self.tab = b"found\n"
+        self.calls.clear()
+        r = self.action("/api/focus", {"session_id": S1})
+        self.assertEqual(r.json(), {"ok": True, "needs_confirm": False, "message": "Terminal の窓を前に出しました"})
+        self.assertEqual([c[0] for c in self.calls], ["ps", "osascript"])
+        self.assertEqual(self.calls[-1][-1], "ttys002")
+        # 返事待ちの窓へ移ったら、見たことになる
+        self.assertEqual(self.status()["now"]["turn"], 0)
+        with self.db() as conn:
+            self.assertEqual(json.loads(conn.execute("SELECT value FROM meta WHERE key = 'now_seen'").fetchone()[0]),
+                             {S1: at})
+        self.assertEqual(self.post("/api/focus", {"session_id": S1}, cookie=True).status, 403)  # CSRF がない
+
+    def test_seen(self):
+        at = self.live("idle")
+        self.assertEqual(self.status()["now"]["turn"], 1)
+        r = self.action("/api/now-seen", {"session_id": S1, "at": at - 1000})  # 前の返事待ち
+        self.assertEqual(r.json(), {"ok": False, "needs_confirm": False, "message": server.SEEN_STALE})
+        self.assertEqual(self.status()["now"]["turn"], 1)
+        r = self.action("/api/now-seen", {"session_id": S1, "at": at})
+        self.assertEqual(r.json(), {"ok": True, "needs_confirm": False, "message": server.SEEN_SET})
+        self.assertEqual(self.status()["now"]["turn"], 0)
+        self.assertNotIn('data-action="now-seen"', self.get("/frag/now", cookie=True).body)
+        self.assertIn("開いたまま", self.get("/frag/now", cookie=True).body)
+        # 次に応答が終わったら、また数える
+        self.live("idle", minutes_ago=1)
+        self.assertEqual(self.status()["now"]["turn"], 1)
+        for bad in ({"session_id": S1}, {"session_id": S1, "at": "1"}, {"session_id": S1, "at": True}):
+            self.assertEqual(self.action("/api/now-seen", bad).status, 400, bad)
+        # 台帳がふさがっていて書けなければ、そう答える（「読めませんでした」の 503 にしない）
+        at = self.live("idle", minutes_ago=2)
+        with mock.patch.object(self.app, "mark_seen", side_effect=sqlite3.OperationalError("database is locked")):
+            r = self.action("/api/now-seen", {"session_id": S1, "at": at})
+        self.assertEqual(r.json(), {"ok": False, "needs_confirm": False, "message": server.SEEN_BUSY})
+        # 許可待ちは見たことにできない
+        at = self.live("waiting", waitingFor="permission prompt")
+        self.assertFalse(self.action("/api/now-seen", {"session_id": S1, "at": at}).json()["ok"])
 
 
 class IndexerThreadTest(ServerCase):

@@ -256,12 +256,15 @@ class FakeClaude:
                 f.write(_dumps(r) + "\n")
         return p
 
-    def live(self, pid, session, cwd, status="idle") -> Path:
+    def live(self, pid, session, cwd, status="idle", **extra) -> Path:
+        """動いている会話の ~/.claude/sessions/<pid>.json。extra は waitingFor・statusUpdatedAt（ミリ秒）・
+        entrypoint・kind・name・spare など、Claude Code が書くほかの項目。"""
         d = self.dir / "sessions"
         d.mkdir(parents=True, exist_ok=True)
         p = d / ("%s.json" % pid)
-        p.write_text(json.dumps({"pid": pid, "sessionId": session, "cwd": cwd, "status": status}),
-                     encoding="utf-8")
+        record = {"pid": pid, "sessionId": session, "cwd": cwd, "status": status}
+        record.update(extra)
+        p.write_text(json.dumps(record), encoding="utf-8")
         return p
 
 

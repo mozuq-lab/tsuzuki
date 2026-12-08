@@ -16,7 +16,8 @@ from tsuzuki.export import WORK_FILES_HEADING, WORK_FILES_MARK, display_path, re
 from tsuzuki.indexer import discover_transcripts
 from tsuzuki.sources.transcript import iter_lines, record_type
 from tsuzuki.store import LEDGER_FILENAME, get_meta, has_trigram, open_ledger
-from tsuzuki.vscode_ext import editor_for, installed_path, installed_requests_dir, requests_dir
+from tsuzuki.vscode_ext import (FOCUS_VERSION, editor_for, installed_path, installed_requests_dir, installed_version,
+                                requests_dir)
 
 MIN_PYTHON = (3, 9)
 MIN_SQLITE = (3, 34, 0)  # trigram に必要
@@ -117,6 +118,10 @@ def vscode_terminal_check(cfg: Config, home: str, ledger_dir: Path) -> Check:
         if remembered is None or os.path.realpath(remembered) != expected:
             return Check(name, "warn", "拡張が覚えている台帳の場所（%s）が今の台帳と違います。tsuzuki vscode install "
                                        "で入れ直してください" % (remembered or "不明",))
+        version = installed_version(editor, home)
+        if version is not None and version < FOCUS_VERSION:
+            return Check(name, "warn", "古い版（%s）です。tsuzuki vscode install で入れ直すと、「窓へ移る」で"
+                                       "その会話のターミナルも選びます" % ".".join(str(n) for n in version))
         return Check(name, "ok", "入っています（%s）" % cfg.vscode_app)
     if cfg.resume_default == "vscode-terminal":
         return Check(name, "warn", "設定 resume_default が vscode-terminal ですが、入っていません"

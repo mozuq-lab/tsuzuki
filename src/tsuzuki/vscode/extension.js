@@ -5,6 +5,9 @@
 // を開く。URI に載るのは乱数の ID だけで、実行するコマンドとフォルダーは依頼のファイルにだけある。そのため、
 // Web ページなどがこの URI を開いても、Tsuzuki が書いていない依頼は実行されない。依頼は読んだら消し、
 // 古いものは使わない。依頼の置き場所は、入れるときに Tsuzuki が tsuzuki.json に書く。
+//
+// 「窓へ移る」では、Tsuzuki が {"focus": [シェルの PID]} の依頼を書いて /focus?id=<ID> を開く。拡張は、シェルの
+// PID が合うターミナル（その中で claude が動いている）を選ぶ。合うものがなければ何もしない。
 const fs = require("fs");
 const path = require("path");
 
@@ -25,8 +28,8 @@ function requestsDir(extensionPath) {
   return conf.requests_dir;
 }
 
-// 依頼を読んで消す。読めない・古い・形が違う依頼は使わない（どの場合も消す）。
-function takeRequest(dir, id, now) {
+// 依頼を読んで消す。読めない・古い依頼は使わない（どの場合も消す）。
+function readRequest(dir, id, now) {
   if (!REQUEST_ID.test(id)) throw new Error("依頼の ID が正しくありません");
   const file = path.join(dir, id + ".json");
   let text, stat;
@@ -38,12 +41,16 @@ function takeRequest(dir, id, now) {
   }
   fs.unlinkSync(file);
   if (now - stat.mtimeMs > MAX_AGE_MS) throw new Error("依頼の期限が切れています。Tsuzuki の画面からもう一度開いてください");
-  let req;
   try {
-    req = JSON.parse(text);
+    return JSON.parse(text);
   } catch (e) {
     throw new Error("依頼を読めません");
   }
+}
+
+// コマンドを実行する依頼。形が違う依頼は使わない
+function takeRequest(dir, id, now) {
+  const req = readRequest(dir, id, now);
   if (!req || typeof req.cwd !== "string" || !path.isAbsolute(req.cwd)
       || typeof req.command !== "string" || !req.command || /[\r\n]/.test(req.command)) {
     throw new Error("依頼の中身が正しくありません");
@@ -136,9 +143,41 @@ async function runWhenReady(vscode, terminal, command, timing) {
   else terminal.sendText(command, true);
 }
 
+// ターミナルを選ぶ依頼。PID は 1 より大きい整数だけ（8 つまで）
+function takeFocusRequest(dir, id, now) {
+  const req = readRequest(dir, id, now);
+  const pids = req && req.focus;
+  if (!Array.isArray(pids) || !pids.length || pids.length > 8
+      || !pids.every((pid) => Number.isInteger(pid) && pid > 1)) {
+    throw new Error("依頼の中身が正しくありません");
+  }
+  return { pids: pids };
+}
+
+// シェルの PID が合うターミナルを選ぶ。合うものがなければ何もしない（窓は Tsuzuki が先に前へ出している）
+async function focusTerminal(vscode, pids) {
+  for (const terminal of vscode.window.terminals || []) {
+    let pid;
+    try {
+      pid = await terminal.processId;
+    } catch (e) {
+      continue;
+    }
+    if (pids.includes(pid)) {
+      terminal.show(false);
+      return true;
+    }
+  }
+  return false;
+}
+
 async function handle(vscode, extensionPath, uri, now, timing) {
-  if (uri.path !== "/run") throw new Error("知らない操作です: " + uri.path);
+  if (uri.path !== "/run" && uri.path !== "/focus") throw new Error("知らない操作です: " + uri.path);
   const id = new URLSearchParams(uri.query).get("id") || "";
+  if (uri.path === "/focus") {
+    await focusTerminal(vscode, takeFocusRequest(requestsDir(extensionPath), id, now).pids);
+    return;
+  }
   const req = takeRequest(requestsDir(extensionPath), id, now);
   const terminal = vscode.window.createTerminal({ name: req.name, cwd: req.cwd });
   terminal.show();

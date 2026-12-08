@@ -1,9 +1,9 @@
 {
   "name": "terminal",
   "displayName": "Tsuzuki Terminal",
-  "description": "Tsuzuki の画面から、VS Code の統合ターミナルで Claude Code のセッションを再開する",
+  "description": "Tsuzuki の画面から、VS Code の統合ターミナルで Claude Code のセッションを再開し、動いている会話のターミナルへ移る",
   "publisher": "tsuzuki-local",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "license": "MIT",
   "private": true,
   "engines": {

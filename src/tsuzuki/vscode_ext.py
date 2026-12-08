@@ -21,7 +21,7 @@ import time
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, List, Optional
+from typing import Callable, List, Optional, Sequence, Tuple
 
 PUBLISHER = "tsuzuki-local"
 NAME = "terminal"
@@ -30,6 +30,8 @@ REQUESTS_DIRNAME = "vscode-requests"
 REQUEST_MAX_AGE_SECONDS = 120  # 拡張の MAX_AGE_MS と同じ。これより古い依頼は拡張が使わず、Tsuzuki が片づける
 TERMINAL_NAME = "Claude Code"  # 拡張の DEFAULT_NAME と同じ
 RUN_URI = "{scheme}://" + EXTENSION_ID + "/run?id={id}"
+FOCUS_URI = "{scheme}://" + EXTENSION_ID + "/focus?id={id}"
+FOCUS_VERSION = (0, 2, 0)  # 「窓へ移る」でターミナルを選べる（/focus を受ける）拡張の、一番古い版
 CONFIG_NAME = "tsuzuki.json"
 SOURCE_FILES = ("package.json", "extension.js")
 NOT_INSTALLED = "%s に拡張 Tsuzuki Terminal が入っていません。tsuzuki vscode install で入れてください"
@@ -37,6 +39,7 @@ APP_DIRS = ("/Applications", "~/Applications")  # アプリを探すフォルダ
 _SCHEME = re.compile(r"[a-z][a-z0-9+.-]*")
 _DATA_FOLDER = re.compile(r"\.[A-Za-z0-9._-]+")
 _CLI_NAME = re.compile(r"[A-Za-z0-9._-]+")
+_VERSION = re.compile(r"[0-9]{1,6}(\.[0-9]{1,6}){0,3}")
 
 _CONTENT_TYPES = (
     '<?xml version="1.0" encoding="utf-8"?>\n'
@@ -110,6 +113,7 @@ class Editor:
     scheme: str = "vscode"
     data_folder: str = ".vscode"  # ホームからの相対。拡張は <ホーム>/<data_folder>/extensions に入る
     cli: Optional[str] = None  # アプリに入っている、拡張を入れるコマンド
+    bundle: Optional[str] = None  # アプリ（.app）のパス。見つからなければ None
 
     def extensions_dir(self, home: str) -> Path:
         return Path(home) / self.data_folder / "extensions"
@@ -134,7 +138,7 @@ def editor_for(app: str, home: str) -> Editor:
         return Editor(app,
                       scheme if isinstance(scheme, str) and _SCHEME.fullmatch(scheme) else "vscode",
                       folder if isinstance(folder, str) and _DATA_FOLDER.fullmatch(folder) else ".vscode",
-                      cli)
+                      cli, str(root.parent.parent.parent))
     return Editor(app)
 
 
@@ -187,6 +191,20 @@ def installed_requests_dir(editor: Editor, home: str) -> Optional[str]:
     return value if isinstance(value, str) else None
 
 
+def installed_version(editor: Editor, home: str) -> Optional[Tuple[int, ...]]:
+    """入っている拡張の版（package.json の version を数の組にしたもの）。入っていないか読めなければ None。"""
+    path = installed_path(editor, home)
+    if path is None:
+        return None
+    try:
+        version = json.loads((path / "package.json").read_text(encoding="utf-8")).get("version")
+    except (OSError, ValueError, AttributeError):
+        return None
+    if not isinstance(version, str) or not _VERSION.fullmatch(version):
+        return None
+    return tuple(int(n) for n in version.split("."))
+
+
 def code_cli(app: str, home: str, *, which: Callable[[str], Optional[str]] = shutil.which) -> Optional[str]:
     """設定 vscode_app のアプリに入っている、拡張を入れるコマンド。なければ、VS Code のときだけ PATH の code。"""
     cli = editor_for(app, home).cli
@@ -235,15 +253,35 @@ class VSCodeTerminal:
         """依頼を権限 0600 で書いて、その ID（16進の32文字）を返す。フォルダーは 0700 で作る。"""
         if "\n" in command or "\r" in command:
             raise ValueError("コマンドに改行は入れられません")
+        return self._write({"cwd": cwd, "command": command, "name": TERMINAL_NAME})
+
+    def write_focus(self, pids: Sequence[int]) -> str:
+        """「シェルの PID が pids のどれかのターミナルを選ぶ」依頼を書いて、その ID を返す。"""
+        if not pids or not all(isinstance(p, int) and not isinstance(p, bool) and p > 1 for p in pids):
+            raise ValueError("PID が正しくありません")
+        return self._write({"focus": list(pids)})
+
+    def _write(self, request: dict) -> str:
         self.requests.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.chmod(str(self.requests), 0o700)
         _cleanup(self.requests, self._now())
         request_id = self._token(16)
-        body = json.dumps({"cwd": cwd, "command": command, "name": TERMINAL_NAME}, ensure_ascii=False)
+        body = json.dumps(request, ensure_ascii=False)
         fd = os.open(str(self.requests / (request_id + ".json")), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(body + "\n")
         return request_id
+
+    def can_focus(self, bundle: str) -> bool:
+        """bundle（会話の窓のアプリ）が設定 vscode_app のアプリで、/focus を受ける版の拡張が入っているか。"""
+        mine = self.editor.bundle
+        if mine is None or os.path.realpath(mine) != os.path.realpath(bundle):
+            return False
+        version = installed_version(self.editor, self.home)
+        return version is not None and version >= FOCUS_VERSION
+
+    def focus_uri(self, request_id: str) -> str:
+        return FOCUS_URI.format(scheme=self.editor.scheme, id=request_id)
 
     def discard(self, request_id: str) -> None:
         """開けなかった依頼を消す（拡張が受け取らないので、残しておく理由がない）。"""

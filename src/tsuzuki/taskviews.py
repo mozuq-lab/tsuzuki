@@ -16,6 +16,7 @@ from urllib.parse import urlparse
 from tsuzuki import tasks as T
 from tsuzuki.config import DEFAULT_DOC_EXTENSIONS
 from tsuzuki.documents import KIND_LABELS, classify_kind
+from tsuzuki.now import most_urgent
 from tsuzuki.sources.live import LiveSession
 from tsuzuki.tasklinks import CONFIDENCE_LABELS, RULE_LABELS
 from tsuzuki.taskpins import task_pins
@@ -55,6 +56,7 @@ class TaskRow:
     pr_numbers: List[str]
     line2_label: str
     line2: str
+    live_label: str = ""  # 結び付いた会話のうち、一番急ぐものの印（now.most_urgent）。動いていなければ空
 
 
 @dataclass
@@ -263,7 +265,8 @@ def _task_row(r: sqlite3.Row, sessions: List[sqlite3.Row], prs: List[str], place
         stage_from_pr=from_pr, status=status, place_id=place[0] if place else None,
         place_label=labels.get(place[0], NO_PLACE) if place else NO_PLACE, last_at=_iso(last) if last else None,
         n_sessions=sum(1 for s in sessions if s["kind"] == "interactive"),
-        live=any(s["id"] in live for s in sessions), pr_numbers=_pr_numbers(prs), line2_label=label, line2=line2)
+        live=any(s["id"] in live for s in sessions), pr_numbers=_pr_numbers(prs), line2_label=label, line2=line2,
+        live_label=most_urgent(live.get(s["id"]) for s in sessions))
 
 
 def _places_by_path(conn: sqlite3.Connection, paths: Sequence[str]) -> Dict[str, Tuple[int, str]]:

@@ -4,6 +4,7 @@ import json
 import os
 import pkgutil
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -25,7 +26,8 @@ MAKE_DEMO = ROOT / "scripts" / "make_demo.py"
 ACTIONS = {"resume", "copy", "conversation", "card", "hit", "children", "orphans", "open-doc", "open-place", "docs",
            "fold", "read-more", "task-stage", "task-waiting", "task-settings", "copy-picked", "task-unlink", "task-conversation",
            "new-task", "task-open", "task-link", "task-trash", "task-copy-doc", "form-cancel", "ticket-url-edit",
-           "tasks-root-edit", "tasks-readme", "task-prep", "open-task", "dir-toggle", "bundle-more", "task-pin"}
+           "tasks-root-edit", "tasks-readme", "task-prep", "open-task", "dir-toggle", "bundle-more", "task-pin",
+           "now-focus", "now-seen"}
 # URL の # に残す状態の鍵（qdays・role・order は検索の期間・発言者・並び順。task と status はタスクの選択と状況）
 HASH_KEYS = ["v", "p", "s", "q", "i", "t", "c", "d", "k", "days", "h", "qdays", "role", "order", "task", "status",
              "cq"]
@@ -207,7 +209,7 @@ class UiAssetsTest(unittest.TestCase):
         self.assertIn("isComposing", _function(js, "onConversationInput"))
         self.assertIn("compositionend", js)
         self.assertIn("setSelectionRange", _function(js, "setupDetail") + _function(js, "restoreConversationBox"))
-        load = js[js.index("function load(name, url, force)"):js.index("function failPane")]
+        load = js[js.index("function load(name, url, force, merge)"):js.index("function failPane")]
         self.assertLess(load.index("conversationBoxState()"), load.index("pane.node.innerHTML = text"))
         # 打っていた途中の欄を戻すのは、会話の中を探した結果の入れ替えだけ（戻る・進むなどの入れ替えでは戻さない）
         self.assertIn("url === convSearchUrl", load)
@@ -251,14 +253,14 @@ class UiAssetsTest(unittest.TestCase):
         action = js[js.index('"task-prep":'):js.index('"task-prep":') + 220]
         self.assertIn("button.dataset.item", action)
         self.assertIn('button.closest(".task-card").dataset.task', action)
-        load = js[js.index("function load(name, url, force)"):js.index("function failPane")]
+        load = js[js.index("function load(name, url, force, merge)"):js.index("function failPane")]
         keep = load[load.index("const prepOpen"):load.index("pane.node.innerHTML = text")]
         self.assertIn('name === "detail" && force', keep)  # カードの取り直しだけ、開いた準備を保つ
         self.assertNotIn('"left"', keep)
 
     def test_left_swap_keeps_the_open_forms_and_the_card_swap_keeps_the_prep_open(self):
         js = _asset("app.js")
-        load = js[js.index("function load(name, url, force)"):js.index("function failPane")]
+        load = js[js.index("function load(name, url, force, merge)"):js.index("function failPane")]
         self.assertIn('querySelector("details.prep[open]")', load)
         self.assertIn("prep.open = true", load)
         self.assertLess(load.index('details.prep[open]'), load.index("pane.node.innerHTML = text"))
@@ -438,8 +440,10 @@ class UiAssetsTest(unittest.TestCase):
         # 初回の更新の間も、読み終えたセッションから一覧に出す。更新の時刻は終わったときにしか
         # 変わらないので、更新の間は状態を見るたびに一覧を取り直す（中身が同じなら入れ替えない）
         poll = _function(_asset("app.js"), "pollStatus")
-        self.assertIn("if (lastUpdate !== undefined && (data.last_update_at !== lastUpdate || indexing)) refresh();",
+        self.assertIn("const updated = lastUpdate !== undefined && (data.last_update_at !== lastUpdate || indexing);",
                       poll)
+        # 更新の途中は右のペインまでは取り直さない（終わったときに一度だけ追いつく）
+        self.assertIn("if (updated || moved) refresh(!indexing);", poll)
 
     def test_narrow_place_select_keeps_the_full_path(self):
         # 狭い窓の場所の選択肢も短い名前。左の列の名前の title（表示名）を、選択肢と選択の title に写す
@@ -716,7 +720,7 @@ class TaskViewAssetsTest(unittest.TestCase):
         self.assertIn("dataset.task", _function(js, "saveOpen"))
         self.assertIn("dataset.task", _function(js, "restoreOpen"))
         # カードを入れ替えたら、見ていた所へ戻す前（afterSwap の前）に開き直す
-        load = js[js.index("function load(name, url, force)"):js.index("function failPane")]
+        load = js[js.index("function load(name, url, force, merge)"):js.index("function failPane")]
         self.assertLess(load.index("pane.node.innerHTML = text"), load.index("restoreOpen()"))
         self.assertLess(load.index("restoreOpen()"), load.index("afterSwap[name]"))
 
@@ -883,11 +887,12 @@ class TabsAssetsTest(unittest.TestCase):
         # 取り直しの入れ替え（印を付けたあとなど）では、見ていた所に留まる。WebKit（アプリ）は innerHTML を
         # 入れ替えると箱のスクロールを 0 に戻すので、入れ替える前の位置を、開き直した後（高さがそろってから）に戻す
         js = _asset("app.js")
-        load = js[js.index("function load(name, url, force)"):js.index("function failPane")]
-        keep = "const keep = force ? pane.node.scrollTop : null;"
+        load = js[js.index("function load(name, url, force, merge)"):js.index("function failPane")]
+        keep = "const keep = force ? box.scrollTop : null;"
         self.assertIn(keep, load)
+        self.assertIn('const box = name === "list" || name === "now" ? ui.list : pane.node;', load)  # 中央は外の箱
         self.assertLess(load.index(keep), load.index("pane.node.innerHTML = text"))
-        restore = "if (keep !== null) pane.node.scrollTop = keep;"
+        restore = "if (keep !== null) box.scrollTop = keep + shift;"
         self.assertIn(restore, load)
         self.assertLess(load.index("restoreOpen()"), load.index(restore))
         self.assertLess(load.index(restore), load.index("afterSwap[name]"))
@@ -953,6 +958,102 @@ class TabsAssetsTest(unittest.TestCase):
         self.assertIn("tabs.lastTask", _function(js, "switchView"))
         # タスクやタブを移る前に、今のタブで見ていた所を覚える
         self.assertIn("next.task !== state.task", _function(js, "go"))
+
+
+class NowAssetsTest(unittest.TestCase):
+    """一覧の上の「あなたの番」の束と、開いているカード・資料の追随。"""
+
+    def test_shell_has_the_now_box_above_the_list(self):
+        html = pkgutil.get_data("tsuzuki", "ui/index.html").decode()
+        self.assertIn('<section id="pane-list" aria-label="一覧"><div id="now" aria-label="動いている会話" hidden>'
+                      '</div><div id="list"></div></section>', html)
+        js = _asset("app.js")
+        self.assertIn('now: { node: ui.now, url: null, html: null, promise: null, abort: null },', js)
+        self.assertIn('list: { node: ui.listBox, url: null, html: null, promise: null, abort: null },', js)
+        css = _asset("app.css")
+        self.assertIn("body.docs #now, body.searching #now { display: none; }", css)  # 資料の表示と検索中は出さない
+        load = js[js.index("function load(name, url, force, merge)"):js.index("function failPane")]
+        self.assertIn("if (name === \"now\") ui.now.hidden = !text;", load)  # 動いている会話がなければ束ごと隠す
+        # 束の高さが変わっても、束より下を見ていれば一覧の同じ所に留まる
+        self.assertIn("keep > nowHeight ? ui.now.offsetHeight - nowHeight : 0", load)
+
+    def test_now_rows_open_the_task_or_the_session(self):
+        js = _asset("app.js")
+        click = _function(js, "onClick")
+        # 束の行は一覧の行を選ぶ処理より先に拾う（束は一覧と同じ箱にある）
+        self.assertLess(click.index('target.closest(".now-row")'), click.index("ui.list.contains(picked)"))
+        body = _function(js, "openNow")
+        self.assertIn('if (state.v === "tasks" && isTaskName(task))', body)
+        self.assertIn("SESSION_ID.test(session)", body)
+        self.assertIn('"now-focus": (button) => focusSession(button)', js)
+        self.assertIn('act("/api/focus", { session_id: button.dataset.now })', _function(js, "focusSession"))
+        # 「見た」は書く操作なので、答えが遅ければ「待っています」と出す（postWrite）
+        self.assertIn('postWrite("/api/now-seen", { session_id: button.dataset.now, at: Number(button.dataset.at) })',
+                      _function(js, "markSeen"))
+
+    def test_status_drives_the_count_and_the_box(self):
+        js = _asset("app.js")
+        poll = _function(js, "pollStatus")
+        self.assertIn("showTurn(now.turn);", poll)
+        self.assertIn("const moved = lastNowSig !== undefined && now.sig !== lastNowSig;", poll)
+        turn = _function(js, "showTurn")
+        self.assertIn('document.title = count ? "(" + count + ") Tsuzuki" : "Tsuzuki";', turn)
+        self.assertIn("window.webkit.messageHandlers.tsuzukiBadge.postMessage(String(count));", turn)
+        self.assertIn('load("now", NOW_URL, true);', _function(js, "refresh"))
+        # 時刻の文の書き方はサーバー（ui_now.since_text）と同じ
+        since = _function(js, "sinceText")
+        for part in ('"1分以内"', '"分前から"', '"時間前から"', '"日前から"'):
+            self.assertIn(part, since)
+
+    def test_follow_skips_conversations_forms_and_selection(self):
+        js = _asset("app.js")
+        body = _function(js, "followDetail")
+        self.assertIn('ui.detail.querySelector(".conv, form:not([hidden])")', body)
+        # 移動の読み込みの途中は横取りしない。取り直すのはカードと資料だけ（場所の概要は開いた一覧が閉じる）
+        self.assertIn("if (!url || panes.detail.abort || url !== detailUrl(st) || writing) return;", body)
+        self.assertIn('const FOLLOW_PREFIXES = ["/frag/task/", "/frag/card/", "/frag/doc/"];', js)
+        self.assertIn("!selection.isCollapsed", body)
+        self.assertIn('active.type !== "checkbox"', body)
+        self.assertIn('await load("detail", url, true, url.startsWith("/frag/doc/") ? followDocument : null);', body)
+        self.assertIn("picked.has(box.dataset.copy)", body)  # チェックは付け直す
+        self.assertIn("if (follow) followDetail(st);", _function(js, "refresh"))
+        self.assertIn("showTurn(0);", _function(js, "pollStatus"))  # つながらなければ数を消す
+
+    @unittest.skipIf(shutil.which("node") is None, "node がありません")
+    def test_document_link_rows_are_the_only_part_ignored(self):
+        # app.js の DOC_LINK_ROW で結び付いた会話の行を取り除いて比べる。印だけ違えば同じ、本文が違えば違う、
+        # 行の数が違っても（DOM の数で見分けるので）ここでは同じ。断片は ui_render.frag_doc が作る本物
+        from tests.test_ui_render import doc_detail, row
+        from tsuzuki.ui_render import frag_doc
+        found = re.search(r"^const DOC_LINK_ROW = (/.*/g);$", _asset("app.js"), re.M)
+        self.assertIsNotNone(found)
+        link = lambda label: [("created", row(live=True, live_label=label, title="題 <a> の会話"))]
+        reply = frag_doc(doc_detail(html="<p>本文</p>", links=link("返事待ち")))
+        busy = frag_doc(doc_detail(html="<p>本文</p>", links=link("動作中")))
+        edited = frag_doc(doc_detail(html="<p>直した本文</p>", links=link("動作中")))
+        more = frag_doc(doc_detail(html="<p>本文</p>", links=link("動作中") * 2))
+        self.assertIn('<div class="link" data-session=', reply)
+        script = ("const re = %s; const strip = (s) => s.replace(re, '');"
+                  "const [a, b, c, d] = JSON.parse(process.argv[1]);"
+                  "process.stdout.write(JSON.stringify([a !== b, strip(a) === strip(b), strip(b) === strip(c),"
+                  " strip(b) === strip(d)]));" % found.group(1))
+        out = subprocess.run([shutil.which("node"), "-e", script, json.dumps([reply, busy, edited, more])],
+                             capture_output=True, text=True, timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(json.loads(out.stdout), [True, True, False, True])
+
+    def test_follow_keeps_the_document_body(self):
+        # 資料は、結び付いた会話の行のほかが同じなら、本文（HTML の枠・Mermaid・検索の印）を入れ替えない
+        js = _asset("app.js")
+        merge = _function(js, "followDocument")
+        self.assertIn('(before || "").replace(DOC_LINK_ROW, "") !== after.replace(DOC_LINK_ROW, "")', merge)
+        self.assertIn('ui.detail.querySelectorAll(".doc-view > .link")', merge)
+        self.assertIn("shown.forEach((row, i) => row.replaceWith(next[i]));", merge)
+        self.assertIn("if (force && (text === pane.html || (merge && merge(pane.html, text)))) return true;", js)
+        # 取り直しの入れ替えでは、検索の印へ送らない
+        self.assertIn("setupDetail(refreshed);", js)
+        self.assertIn('const docMark = refreshed ? null : ui.detail.querySelector(".doc-view .md mark");',
+                      _function(js, "setupDetail"))
 
 
 class MermaidAssetsTest(unittest.TestCase):

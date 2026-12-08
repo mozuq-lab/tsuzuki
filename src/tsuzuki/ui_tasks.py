@@ -22,7 +22,7 @@ from tsuzuki.taskviews import (DOC_BUNDLE_LIMIT, STATUS_LABELS, WORK_FILES_LIMIT
                               TaskRow, TaskSessionItem)
 from tsuzuki.taskwrite import short_name_of
 from tsuzuki.ui_render import (Attr, _attrs, _badges, _button, _e, _filter_row, _join, _mtime, _n, _period, _size,
-                                _tilde)
+                                _tilde, live_badge)
 
 NO_PLACE_ID = 0  # 左の「場所なし」を選ぶときの場所の ID（台帳の場所の ID は 1 から）
 # 左の状況：(サーバーの status, data-status の値, 言葉)。data-status の "" は既定（進行中と待ち）
@@ -192,7 +192,7 @@ def _task_row(r: TaskRow, on: bool) -> str:
     meta = _join([_e(r.place_label), _e(fmt_local(r.last_at)), "会話 %s" % _n(r.n_sessions) if r.n_sessions else "",
                   _e("PR " + " ".join("#%s" % n for n in r.pr_numbers)) if r.pr_numbers else ""])
     if r.live:
-        meta += '<span class="badge live">実行中</span>'
+        meta += live_badge(r.live_label)
     return '<div%s><div class="t">%s%s%s</div><div class="m">%s</div>%s</div>' % (
         _attrs(("class", "row on" if on else "row"), ("data-task", r.name)), _e(r.title), ticket, _stage_chip(r),
         meta, _line2(r))

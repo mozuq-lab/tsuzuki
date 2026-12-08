@@ -13,6 +13,7 @@ from typing import Dict, Iterable, List, Optional, Pattern, Sequence, Set, Tuple
 
 from tsuzuki import views
 from tsuzuki.documents import KIND_LABELS
+from tsuzuki.now import TURN_LABELS
 from tsuzuki.render import fmt_local, highlight, render_markdown, render_plain
 from tsuzuki.retention import iso_utc
 from tsuzuki.search import DocHit, SearchResult, SessionHit, Snippet
@@ -605,10 +606,16 @@ def _badges(r: SessionRow) -> str:
     if r.kind == "headless":
         out.append('<span class="badge headless">ヘッドレス</span>')
     if r.live:
-        out.append('<span class="badge live">実行中</span>')
+        out.append(live_badge(r.live_label))
     if not r.transcript_exists:
         out.append('<span class="badge gone">記録なし</span>')
     return "".join(out)
+
+
+def live_badge(label: str) -> str:
+    """動いている会話の印。あなたの番（許可待ち・答え待ち・返事待ち）は目立たせる。印がなければ「実行中」。"""
+    label = label or "実行中"
+    return '<span class="%s">%s</span>' % ("badge live turn" if label in TURN_LABELS else "badge live", _e(label))
 
 
 def _pr_numbers(urls: Sequence[str]) -> str:

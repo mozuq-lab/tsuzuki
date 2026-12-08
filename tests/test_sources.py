@@ -135,6 +135,35 @@ class SourcesTest(unittest.TestCase):
         self.assertEqual(list(live), [sid(1)])
         self.assertEqual((live[sid(1)].pid, live[sid(1)].cwd, live[sid(1)].status), (111, "/w", "idle"))
 
+    def test_live_sessions_read_the_status_fields(self):
+        self.fake.live(111, sid(1), "/w", "waiting", waitingFor="permission prompt", statusUpdatedAt=1796141663250,
+                       entrypoint="cli", kind="interactive", name="tsuzuki-fd")
+        s = live_sessions(self.fake.dir, alive=lambda pid: True)[sid(1)]
+        self.assertEqual((s.status, s.waiting_for, s.entrypoint, s.kind, s.name),
+                         ("waiting", "permission prompt", "cli", "interactive", "tsuzuki-fd"))
+        self.assertEqual(s.status_at, 1796141663.25)  # 秒に直す
+
+    def test_live_sessions_tolerate_missing_and_odd_fields(self):
+        self.fake.live(111, sid(1), "/w", None, waitingFor=5, statusUpdatedAt="soon", entrypoint=["cli"])
+        self.fake.live(222, sid(2), "/w", "idle", statusUpdatedAt=True)
+        (self.fake.dir / "sessions" / "333.json").write_text(
+            '{"pid": 333, "sessionId": "%s", "status": "idle", "statusUpdatedAt": 1e400}' % sid(3), encoding="utf-8")
+        (self.fake.dir / "sessions" / "444.json").write_text(
+            '{"pid": 444, "sessionId": "%s", "status": "idle", "statusUpdatedAt": 1%s}' % (sid(4), "0" * 400),
+            encoding="utf-8")
+        live = live_sessions(self.fake.dir, alive=lambda pid: True)
+        self.assertIsNone(live[sid(3)].status_at)  # inf（壊れたファイル）でも、画面を落とさない
+        self.assertIsNone(live[sid(4)].status_at)  # float にならない大きな整数
+        one, two = live[sid(1)], live[sid(2)]
+        self.assertEqual((one.status, one.waiting_for, one.status_at, one.entrypoint, one.kind, one.name),
+                         ("", "", None, "", "", ""))
+        self.assertIsNone(two.status_at)
+
+    def test_live_sessions_skip_spare_processes(self):
+        self.fake.live(111, sid(1), "/w", spare=True)
+        self.fake.live(222, sid(2), "/w", spare=False)
+        self.assertEqual(list(live_sessions(self.fake.dir, alive=lambda pid: True)), [sid(2)])
+
     def test_live_sessions_missing_dir_and_bad_files(self):
         self.assertEqual(live_sessions(self.fake.dir), {})
         self.fake.live(111, sid(1), "/w")

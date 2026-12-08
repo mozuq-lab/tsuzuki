@@ -42,7 +42,7 @@ DRIFT_MIN_NEW_RECORDS = 50
 _REBUILD_TABLES = ("sessions", "session_prs", "messages", "digests", "history_prompts", "documents",
                    "doc_links", "mentions", "derived_from", "lineage", "relations", "format_stats", "sources",
                    "places", "tasks", "task_sessions")
-_KEEP_META = ("schema_version", "fts")
+_KEEP_META = ("schema_version", "fts", "now_seen")  # now_seen は now.SEEN_KEY（見たこと。記録から作り直せない）
 
 
 @dataclass
@@ -138,7 +138,7 @@ def _clear_ledger(conn: sqlite3.Connection) -> None:
     with conn:
         for table in _REBUILD_TABLES:
             conn.execute("DELETE FROM %s" % table)
-        conn.execute("DELETE FROM meta WHERE key NOT IN (?, ?)", _KEEP_META)
+        conn.execute("DELETE FROM meta WHERE key NOT IN (%s)" % ",".join("?" * len(_KEEP_META)), _KEEP_META)
 
 
 def _reread_after_upgrade(conn: sqlite3.Connection) -> None:
