@@ -778,8 +778,8 @@ mark.cur { background: var(--mark-current); box-shadow: 0 0 0 1px var(--accent);
 .task-card .doc .ty { justify-self: stretch; overflow: hidden; text-align: center; text-overflow: ellipsis; }
 /* 題とファイル名を包む .p は箱を作らない（中の2つが列に並ぶ）。台帳の資料なら、どちらを押しても開く */
 .task-card .doc .p { display: contents; }
-.task-card .doc .p[data-doc] > * { cursor: pointer; }
-.task-card .doc .p[data-doc] > :hover { color: var(--accent); text-decoration: underline; }
+.task-card .doc .p[data-doc] > *, .task-card .doc .p[data-file] > * { cursor: pointer; }
+.task-card .doc .p[data-doc] > :hover, .task-card .doc .p[data-file] > :hover { color: var(--accent); text-decoration: underline; }
 .task-card .doc .tt { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .task-card .doc .fn {
   display: flex;

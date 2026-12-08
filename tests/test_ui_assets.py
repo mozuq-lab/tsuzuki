@@ -27,10 +27,10 @@ ACTIONS = {"resume", "copy", "conversation", "card", "hit", "children", "orphans
            "fold", "read-more", "task-stage", "task-waiting", "task-settings", "copy-picked", "task-unlink", "task-conversation",
            "new-task", "task-open", "task-link", "task-trash", "task-copy-doc", "form-cancel", "ticket-url-edit",
            "tasks-root-edit", "tasks-readme", "task-prep", "open-task", "dir-toggle", "bundle-more", "task-pin",
-           "now-focus", "now-seen"}
+           "now-focus", "now-seen", "open-task-file"}
 # URL の # に残す状態の鍵（qdays・role・order は検索の期間・発言者・並び順。task と status はタスクの選択と状況）
 HASH_KEYS = ["v", "p", "s", "q", "i", "t", "c", "d", "k", "days", "h", "qdays", "role", "order", "task", "status",
-             "cq"]
+             "cq", "f"]
 # 断片（ui_render）が使う class。見た目はすべて app.css に置く
 FRAGMENT_CLASSES = (
     "a", "after", "b", "back", "badge", "body", "btn", "btns", "card", "child", "children", "col", "cols", "conv",
@@ -938,6 +938,44 @@ class TabsAssetsTest(unittest.TestCase):
         self.assertIn('"d:"', _function(js, "renameTaskTabs"))
         self.assertIn("hidden = true", _function(js, "openNewTask"))  # 新しいタスクの入力欄ではタブを出さない
 
+    def test_work_files_open_in_task_tabs(self):
+        js, css = _asset("app.js"), _asset("app.css")
+        self.assertIn('"f"', js[js.index("const HASH_KEYS"):js.index("const VIEWS")])
+        self.assertIn('const TAB_KEYS = ["s", "c", "t", "cq", "d", "f"];', js)
+        self.assertIn('f: "ファイル"', js[js.index("const TAB_FALLBACK"):].split("\n")[0])
+        norm = _function(js, "normalize")
+        self.assertIn("isWorkPath(st.f)", norm)
+        self.assertIn('"/frag/task-file/" + encodeURIComponent(st.task) + query({ f: st.f })', _function(js, "detailUrl"))
+        self.assertLess(_function(js, "detailUrl").index("/frag/task-file/"), _function(js, "detailUrl").index("if (st.d)"))
+        self.assertLess(_function(js, "tabKey").index('"f:"'), _function(js, "tabKey").index('"d:"'))
+        self.assertIn("changes = clearFileOnMove(changes);", _function(js, "go"))
+        self.assertIn('f: ""', _function(js, "activateTab"))
+        self.assertIn("dataset.file", _function(js, "detailChanges"))
+        self.assertIn("[data-file]", _function(js, "onClick"))
+        self.assertIn('"open-task-file": (button) => act("/api/open-task-file",\n'
+                      '    { task: button.dataset.task, file: button.dataset.file, how: button.dataset.how }),', js)
+        self.assertNotIn('"f:"', _function(js, "renameTaskTabs"))  # 名前を変えても閉じない
+        self.assertIn(".task-card .doc .p[data-file] > *", css)
+        self.assertIn(".task-card .doc .p[data-file] > :hover", css)
+
+    @unittest.skipIf(shutil.which("node") is None, "node がありません")
+    def test_work_path_rule_and_moves(self):
+        js = _asset("app.js")
+        functions = ("function isWorkPath(rel) {\n%s\n}\nfunction clearFileOnMove(changes) {\n%s\n}\n"
+                     % (_function(js, "isWorkPath"), _function(js, "clearFileOnMove")))
+        ok = ["check.sql", "sql/a b#?%.sql", "日本語/確認.http", "a" * 1000]
+        bad = ["", ".env", "../x", "sql/../x", "/x", "a//b", "a/", "a/.git/x", "x\x00", "a" * 1001]
+        script = functions + (
+            "const [ok, bad] = JSON.parse(process.argv[1]);"
+            "process.stdout.write(JSON.stringify([ok.map(isWorkPath), bad.map(isWorkPath),"
+            " clearFileOnMove({ task: 'b', d: '', s: '', c: '' }).f, clearFileOnMove({ d: '3' }).f,"
+            " clearFileOnMove({ s: 'x' }).f, clearFileOnMove({ f: 'x.sql', d: '', s: '', c: '' }).f,"
+            " 'f' in clearFileOnMove({ p: '2' })]));")
+        out = subprocess.run([shutil.which("node"), "-e", script, json.dumps([ok, bad])],
+                             capture_output=True, text=True, timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(json.loads(out.stdout), [[True] * len(ok), [False] * len(bad), "", "", "", "x.sql", False])
+
     def test_task_tabs_are_kept_per_task(self):
         js = _asset("app.js")
         # タスクの名前は "__proto__" や "constructor" でもよい。組の表はプロトタイプを持たず、自分の鍵だけを見る
@@ -1011,7 +1049,7 @@ class NowAssetsTest(unittest.TestCase):
         self.assertIn('ui.detail.querySelector(".conv, form:not([hidden])")', body)
         # 移動の読み込みの途中は横取りしない。取り直すのはカードと資料だけ（場所の概要は開いた一覧が閉じる）
         self.assertIn("if (!url || panes.detail.abort || url !== detailUrl(st) || writing) return;", body)
-        self.assertIn('const FOLLOW_PREFIXES = ["/frag/task/", "/frag/card/", "/frag/doc/"];', js)
+        self.assertIn('const FOLLOW_PREFIXES = ["/frag/task/", "/frag/card/", "/frag/doc/", "/frag/task-file/"];', js)
         self.assertIn("!selection.isCollapsed", body)
         self.assertIn('active.type !== "checkbox"', body)
         self.assertIn('await load("detail", url, true, url.startsWith("/frag/doc/") ? followDocument : null);', body)

@@ -5,16 +5,18 @@
 "use strict";
 
 // qdays・role・order は検索の期間・発言者・並び順（一覧の期間 days とは別。検索の既定は、すべて・新しい順）。
-// task と status はタスクの表示の、選んだタスク（フォルダー名）と状況の絞り込み（t は会話のターンに使っている）
+// task と status はタスクの表示の、選んだタスク（フォルダー名）と状況の絞り込み（t は会話のターンに使っている）。
+// f はタスクの表示で開いた作業用のファイル（タスクのフォルダーからの相対パス）
 const HASH_KEYS = ["v", "p", "s", "q", "i", "t", "c", "d", "k", "days", "h", "qdays", "role", "order", "task", "status",
-  "cq"];
+  "cq", "f"];
 const VIEWS = ["tasks", "sessions", "docs"];
 const STATUSES = ["", "done", "all"]; // 状況の絞り込み。"" は進行中と待ち（既定）
 const NO_PLACE = "0"; // タスクの表示の「場所なし」（台帳の場所の ID は 1 から）
 const NEW_TASK_URL = "/frag/new-task";
 const NOW_URL = "/frag/now"; // 一覧の上の、動いている会話の束
-// 追随で取り直す右のペイン：タスクのカード・状況カード・資料（場所の概要は、開いた一覧が閉じるので取り直さない）
-const FOLLOW_PREFIXES = ["/frag/task/", "/frag/card/", "/frag/doc/"];
+// 追随で取り直す右のペイン：タスクのカード・状況カード・資料・作業用のファイル（場所の概要は、開いた一覧が
+// 閉じるので取り直さない）
+const FOLLOW_PREFIXES = ["/frag/task/", "/frag/card/", "/frag/doc/", "/frag/task-file/"];
 // 資料の表示の、結び付いた会話の行（ui_render.frag_doc。中に div を持たない）
 const DOC_LINK_ROW = /<div class="link" data-session="[^"]*">[\s\S]*?<\/div>/g;
 const DAY_CHOICES = ["7", "30", "90", "all"];
@@ -41,8 +43,8 @@ const MERMAID_MAX_ERROR = 300; // 出す失敗の文の上限（字）
 // （右のペインは1つのまま）。中央の一覧と左の絞り込みは、すべてのタブで共通。タブの一覧は sessionStorage に
 // 写す（読み込み直しでは残り、窓を閉じると消える。読み書きは try の中で、使えなくてもこの画面の間は効く）
 const TABS_KEY = "tsuzuki-tabs";
-const TAB_KEYS = ["s", "c", "t", "cq", "d"];
-const TAB_FALLBACK = { s: "セッション", d: "資料", p: "場所", card: "タスク" }; // 見出しを読み込む前の題（鍵の種類ごと）
+const TAB_KEYS = ["s", "c", "t", "cq", "d", "f"];
+const TAB_FALLBACK = { s: "セッション", d: "資料", f: "ファイル", p: "場所", card: "タスク" }; // 見出しを読み込む前の題（鍵の種類ごと）
 const TAB_DRAG_PX = 6; // タブを押したまま、これより横へ動かしたら並べ替え（少しのぶれは、押しただけとみなす）
 const TAB_EDGE_PX = 24; // 並べ替えの間、帯の端からこの幅に入ったら、帯を横に送る
 
@@ -200,21 +202,26 @@ function normalize(raw) {
   if (!SESSION_ID.test(st.s)) st.s = "";
   st.q = st.q.trim();
   st.task = isTaskName(st.task) ? st.task : "";
+  if (!isWorkPath(st.f)) st.f = ""; // 形だけを見る（並ぶファイルかは、サーバーがフォルダーを読み直して決める）
   // # に表示がなければ既定の表示。ただし v を書かない # （選んだセッション・資料や検索の語、一覧の
   // 期間・ヘッドレスを持つ）は、これまでどおりセッションの表示で開く。days と h は既定の値を入れる前に見る
   if (!VIEWS.includes(st.v)) st.v = !st.task && (st.s || st.d || st.q || st.days || st.h) ? "sessions" : DEFAULT_VIEW;
   // タスクの表示には検索がない。検索の語があればセッションの表示で探す
   if (st.v === "tasks" && st.q) st.v = "sessions";
   if (st.v === "tasks") {
-    // タスクの表示のセッションと資料は、選んだタスクのタブで開く物（# を読み直しても同じタブになる）。
-    // タスクを選んでいなければ、どちらも選ばない。資料を開いていれば、セッションは選ばない
+    // タスクの表示のセッション・資料・作業用のファイルは、選んだタスクのタブで開く物（# を読み直しても同じ
+    // タブになる）。タスクを選んでいなければ、どれも選ばない。ファイルを開いていれば資料とセッションは、
+    // 資料を開いていればセッションは選ばない
     if (!st.task) {
       st.s = "";
       st.d = "";
+      st.f = "";
     }
-    if (st.d) st.s = "";
+    if (st.f) st.d = "";
+    if (st.d || st.f) st.s = "";
   } else {
     st.task = "";
+    st.f = "";
   }
   st.status = STATUSES.includes(st.status) ? st.status : "";
   if (st.v !== "tasks" && st.p === NO_PLACE) st.p = ""; // 「場所なし」はタスクの表示だけ
@@ -246,6 +253,7 @@ function toHash(st) {
 
 // 状態を変える。push はほかの表示へ移るとき（戻る操作で戻れる）、それ以外はペインの中の移動として置き換える
 function go(changes, push) {
+  changes = clearFileOnMove(changes);
   // 会話を開くときは、上の検索窓の語を会話の中の検索の語にする（検索から開くと、一致に印が付く）
   if (changes.c === "1" && !state.c && !("cq" in changes)) {
     changes = Object.assign({ cq: "q" in changes ? changes.q : state.q }, changes);
@@ -267,6 +275,13 @@ function go(changes, push) {
   }
   state = next;
   render();
+}
+
+// 別のタスクや資料・会話へ移るとき（d・s・task を変えるとき）は、開いていた作業用のファイル（f）を持ち越さない。
+// f を指定していれば、そのまま
+function clearFileOnMove(changes) {
+  if ("f" in changes || !("d" in changes || "s" in changes || "task" in changes)) return changes;
+  return Object.assign({ f: "" }, changes);
 }
 
 // 今の項目の通し番号を覚える。番号のない項目（手で # を書き換えたもの）は、1つ積んだものとみなして印を付ける
@@ -404,6 +419,7 @@ function leftUrl(st) {
 // 右のペインの断片。null なら、一覧の最初の行を選ぶ。タスクの表示では、選んだタスクのタブに出す物：
 // 資料（カードの資料の題 data-doc）、セッション（カードの会話の行。状況カードか会話）、どちらもなければカード
 function detailUrl(st) {
+  if (st.v === "tasks" && st.task && st.f) return "/frag/task-file/" + encodeURIComponent(st.task) + query({ f: st.f });
   if (st.d && st.v !== "tasks") {
     // 資料の一覧と検索の task.md の行（data-doc と data-task を持つ）は、資料ではなくタスクのカードを今の表示のまま出す
     const row = findRow("doc", st.d);
@@ -670,9 +686,10 @@ function ensureTaskTabs(task) {
   return group;
 }
 
-// タブの見分け：資料・セッション（状況カードと会話は同じタブの中の行き来）・場所の概要・タスクのカード。
-// どれでもなければ ""
+// タブの見分け：作業用のファイル・資料・セッション（状況カードと会話は同じタブの中の行き来）・場所の概要・
+// タスクのカード。どれでもなければ ""
 function tabKey(st) {
+  if (st.f) return "f:" + st.f;
   if (st.d) return "d:" + st.d;
   if (st.s) return "s:" + st.s;
   if (st.v === "sessions" && st.p && !st.q) return "p:" + st.p;
@@ -823,7 +840,7 @@ function activateTab(id) {
   if (!tab || (tab.id === group.active && tab.key === tabKey(state) && panes.detail.url === detailUrl(state))) return;
   rememberTabPosition();
   tabIntent = id;
-  go(Object.assign({ s: "", c: "", t: "", cq: "", d: "", i: "" }, tab.st), true);
+  go(Object.assign({ s: "", c: "", t: "", cq: "", d: "", f: "", i: "" }, tab.st), true);
 }
 
 // 「×」：タブを閉じる。今のタブなら、右隣（なければ左隣）のタブにする。セッションの画面の最後のタブと、
@@ -851,7 +868,8 @@ function forgetTaskTabs(task) {
 }
 
 // 名前を変えたタスクのタブを、新しい名前に移す。資料のタブは閉じる（フォルダーのパスが変わり、資料の ID も
-// 変わるため）。今のタブを閉じたら、カードのタブにする
+// 変わるため）。作業用のファイルのタブ（f:）は、タスクの名前と相対パスで引くので残す。今のタブを閉じたら、
+// カードのタブにする
 function renameTaskTabs(old, next) {
   const group = taskTabs(old);
   if (group) {
@@ -995,6 +1013,8 @@ const ACTIONS = {
   "orphans": (button) => toggleRows(button, "orphans-" + button.dataset.place,
     "/frag/orphans/" + encodeURIComponent(button.dataset.place)),
   "open-doc": (button) => act("/api/open", { doc_id: Number(button.dataset.doc), how: button.dataset.how }),
+  "open-task-file": (button) => act("/api/open-task-file",
+    { task: button.dataset.task, file: button.dataset.file, how: button.dataset.how }),
   "open-place": (button) => act("/api/open-place", { place_id: Number(button.dataset.place), how: button.dataset.how }),
   "docs": (button) => go({ v: "docs", p: button.dataset.place || "", k: "", d: "", q: "", s: "", c: "", t: "", i: "" },
     true),
@@ -1061,7 +1081,8 @@ function onClick(event) {
     openNow(nowRow);
     return;
   }
-  const picked = target.closest("[data-session], [data-doc], [data-place], [data-kind], [data-status], [data-task]");
+  const picked = target.closest("[data-session], [data-doc], [data-file], [data-place], [data-kind], [data-status], "
+    + "[data-task]");
   // 状況カードとタスクのカードの外枠は選ばない（カードの中の選ぶ欄を押したときなど）
   if (!picked || picked.classList.contains("card") || picked.classList.contains("task-card")) return;
   if (ui.paneLeft.contains(picked)) {
@@ -1115,6 +1136,8 @@ function detailChanges(picked) {
     return changes;
   }
   if (picked.dataset.doc) return { d: picked.dataset.doc, c: "" };
+  // 作業用のファイル（タスクのカードの行）は、そのタスクのタブで開く
+  if (picked.dataset.file && state.v === "tasks") return { f: picked.dataset.file, d: "", s: "", c: "" };
   return null;
 }
 
@@ -2112,6 +2135,13 @@ function showMadeTask() {
 // URL の # に残せるタスクのフォルダー名（区切りの / を含まず、. で始まらない）
 function isTaskName(name) {
   return Boolean(name) && !name.includes("/") && !name.startsWith(".");
+}
+
+// 作業用のファイルの相対パスの形か（workfile.is_rel_path と同じ決まり）：空でない・1,000字以内・NUL を含まない・
+// / で始まらない、/ で区切ったどの部分も空でなく . で始まらない（.. と隠しファイルを含めない）
+function isWorkPath(rel) {
+  if (!rel || rel.length > 1000 || rel.includes("\0") || rel.startsWith("/")) return false;
+  return rel.split("/").every((part) => part !== "" && !part.startsWith("."));
 }
 
 async function fetchText(url) {
