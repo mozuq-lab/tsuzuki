@@ -617,7 +617,11 @@ function load(name, url, force, merge) {
         failPane(name, failureText(res.status, text));
         return false;
       }
-      if (force && (text === pane.html || (merge && merge(pane.html, text)))) return true;
+      if (force && text === pane.html) return true;
+      if (force && merge && merge(pane.html, text)) {
+        if (name === "detail") refindIfOpen(); // 一部だけ差し替えた。外れた印を数えたままにしない
+        return true;
+      }
       // 取り直しの入れ替えで、左の列の入力欄（開いているもの）の入力を消さない。閉じたあとの取り直しで追いつく
       if (force && name === "left" && pane.node.querySelector("form:not([hidden])")) return true;
       const prepOpen = name === "detail" && force && pane.node.querySelector("details.prep[open]") !== null;
@@ -669,7 +673,10 @@ function failPane(name, message) {
     return;
   }
   pane.node.append(element("div", "empty", message));
-  if (name === "detail") setupDetail();
+  if (name === "detail") {
+    setupDetail();
+    refindIfOpen();
+  }
 }
 
 function failureText(status, text) {
@@ -714,6 +721,7 @@ function clearDetail() {
   pane.promise = Promise.resolve(true);
   ui.detail.textContent = "";
   setupDetail();
+  refindIfOpen();
 }
 
 // 一覧の選択
@@ -1404,6 +1412,7 @@ async function toggleRows(button, boxId, base) {
     button.remove();
     box.insertAdjacentHTML("beforeend", text);
     markSelection("");
+    refindIfOpen();
     return;
   }
   const parent = button.dataset.session;
@@ -1411,6 +1420,7 @@ async function toggleRows(button, boxId, base) {
     box.textContent = "";
     button.setAttribute("aria-expanded", "false");
     if (parent) expanded.delete(parent);
+    refindIfOpen();
     return;
   }
   const text = await fetchText(base);
@@ -1419,6 +1429,7 @@ async function toggleRows(button, boxId, base) {
   button.setAttribute("aria-expanded", "true");
   if (parent) expanded.add(parent);
   markSelection("");
+  refindIfOpen();
 }
 
 // 一覧を取り直したあと、開いていた子の一覧を開き直す
@@ -1573,7 +1584,7 @@ async function readMore(button) {
   setupMermaid(); // 読み足した発言の図
   markWideCode();
   refreshMarks();
-  if (!ui.find.hidden) runFind(true); // ヘッドレスの会話を読み足したら、数え直す（今の一致とスクロールは保つ）
+  refindIfOpen(); // ヘッドレスの会話を読み足したら、数え直す（今の一致とスクロールは保つ）
 }
 
 // 横にはみ出すコードに印（hscroll）を付ける。macOS の重ねて描くスクロールバーは場所を取らず、
@@ -1759,7 +1770,10 @@ function showMermaid(entry, height) {
   entry.frame.setAttribute("height", String(Math.min(Math.ceil(height), MERMAID_MAX_HEIGHT)));
   entry.block.classList.add("drawn");
   const line = entry.block.querySelector(".mermaid-error");
-  if (line) line.remove();
+  if (line) {
+    line.remove();
+    refindIfOpen(); // 描けなかった図を描き直せた。そのコードは、また数えない
+  }
 }
 
 function failMermaid(entry, message) {
@@ -1772,12 +1786,14 @@ function failMermaid(entry, message) {
   }
   const text = message.replace(/\s+/g, " ").trim().slice(0, MERMAID_MAX_ERROR);
   line.textContent = "図を描けませんでした" + (text ? "：" + text : "");
+  refindIfOpen(); // 描けなかった図のコードは、探せるようになる
 }
 
 function dropMermaid(entry) {
   mermaidFrames = mermaidFrames.filter((item) => item !== entry);
   entry.frame.remove();
   entry.block.classList.remove("drawn");
+  refindIfOpen(); // 枠を外した図のコードは、文字として見えるので探す
 }
 
 // 表示（ライト・ダーク）が変わったら、描いた図を今の表示で描き直す
@@ -2126,6 +2142,7 @@ function toggleDir(row) {
   const button = row.querySelector(".dn");
   if (button) button.setAttribute("aria-expanded", String(!body.hidden));
   saveOpen(row.closest(".task-card"));
+  refindIfOpen(); // 開いたフォルダーの中も探す（閉じたら、その中の印を数えない）
 }
 
 function toggleMore(button) {
@@ -2134,6 +2151,7 @@ function toggleMore(button) {
   body.hidden = !body.hidden;
   button.setAttribute("aria-expanded", String(!body.hidden));
   saveOpen(button.closest(".task-card"));
+  refindIfOpen();
 }
 
 // { タスクの名前: [開いた箱の data-key, …] }。読めなければ空
@@ -2632,10 +2650,15 @@ function firstVisibleHit() {
   return index < 0 ? 0 : index;
 }
 
+// 右のカラムの中身が一部だけ変わったら（取り直しの差し替え・読み足し・行やフォルダーの開け閉め・空にした・読めな
+// かった）、欄が開いていれば探し直す（今の一致の番号とスクロールは保つ）
+function refindIfOpen() {
+  if (!ui.find.hidden) runFind(true);
+}
+
 // 今の語で探し直す。keep（取り直しの入れ替えや読み足し）なら、今の一致の番号を保ち、スクロールしない。
 // そうでなければ、今の一致は決めない（Enter で、見えている所から下の一致へ移る）
 function runFind(keep) {
-  clearTimeout(findTimer);
   const old = findIndex;
   const top = ui.detail.scrollTop;
   clearFindMarks();
@@ -2643,7 +2666,11 @@ function runFind(keep) {
     closeFind(); // 台帳の会話は「この会話を探す」を使う（語は欄に残す）
     return;
   }
-  findWord = ui.findQ.value.trim();
+  // 打ち替えた語（打つのが止まるのを待っている間の取り直し）には、前の語の番号を当てない。待っている探しは消さず、
+  // それが見えている所の一致へ送る
+  const word = ui.findQ.value.trim();
+  const same = word === findWord;
+  findWord = word;
   findCut = false;
   if (findWord) {
     const found = findText(ui.detail);
@@ -2654,7 +2681,7 @@ function runFind(keep) {
   }
   // 印で包むと、ブラウザが見ている所を保とうとしてスクロールを動かすことがある。探し直しではスクロールを動かさない
   ui.detail.scrollTop = top;
-  const index = keep ? keptIndex(old, findHits.length) : -1;
+  const index = keep && same ? keptIndex(old, findHits.length) : -1;
   if (index >= 0) showFindHit(index, false);
   else showFindCount();
 }
@@ -2708,8 +2735,9 @@ function clearFindMarks() {
 }
 
 // 探す文字：root の中の見えているテキストのノードをつないだ文字と、ノードごとの位置。ボタン・入力欄・枠（iframe）・
-// hidden・display: none・図の元のコード（描けなかった図のほか）の中は除く（閉じた折りたたみの中は残す）。行の中の飾り（太字・コード・リンク）はまたいで
-// つなぎ、ブロック（段落・表の升など）の境と <br> には改行を入れる（語は改行を含まないので、境をまたいで一致しない）
+// hidden・display: none・枠を付けた図の元のコード（描けなかった図のほか）の中は除く（閉じた折りたたみの中は残す）。
+// 行の中の飾り（太字・コード・リンク）はまたいでつなぎ、ブロック（段落・表の升など）の境と <br> には、空白でない印
+// （\u0000）を入れる（語の中の空白は改行にも一致するが、この印には一致しないので、境をまたがない）
 function findText(root) {
   const skip = "iframe, button, input, select, textarea, script, style, [hidden]";
   const displays = new Map();
@@ -2726,8 +2754,9 @@ function findText(root) {
     acceptNode(node) {
       if (node.nodeType === Node.TEXT_NODE) return NodeFilter.FILTER_ACCEPT;
       if (node.matches(skip) || display(node) === "none") return NodeFilter.FILTER_REJECT;
-      if (node.matches(".mermaid-src") && !node.parentElement.querySelector(".mermaid-error")) {
-        return NodeFilter.FILTER_REJECT; // 図の元のコード（描いている途中も、描けた後も）。描けなかった図だけ探す
+      const block = node.matches(".mermaid-src") ? node.parentElement : null;
+      if (block && block.querySelector("iframe.mermaid-frame") && !block.querySelector(".mermaid-error")) {
+        return NodeFilter.FILTER_REJECT; // 枠を付けた図の元のコード（描いている途中も、描けた後も）
       }
       return node.tagName === "BR" ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
     },
@@ -2738,12 +2767,12 @@ function findText(root) {
   const spans = [];
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     if (node.nodeType !== Node.TEXT_NODE) {
-      text += "\n";
+      text += "\u0000";
       lastBlock = null;
       continue;
     }
     const block = blockOf(node.parentElement);
-    if (lastBlock !== null && block !== lastBlock) text += "\n";
+    if (lastBlock !== null && block !== lastBlock) text += "\u0000";
     lastBlock = block;
     nodes.push(node);
     spans.push([text.length, text.length + node.data.length]);
@@ -2752,12 +2781,13 @@ function findText(root) {
   return { text: text, nodes: nodes, spans: spans };
 }
 
-// text の中の query（前後の空白は捨て、中の空白はそのまま、1つの文字列として）の位置。大文字小文字は区別しない。
-// 重ならずに左から、limit 件まで
+// text の中の query（前後の空白は捨て、1つの文字列として）の位置。語の中の空白は、続いた空白と改行にも一致する
+// （段落の中の折り返しや続いた空白は、描くと1つの空白になるため）。大文字小文字は区別しない。重ならずに左から、limit 件まで
 function findRanges(text, query, limit) {
   const word = query.trim();
   if (!word) return [];
-  const pattern = new RegExp(word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "giu");
+  const escape = (part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pattern = new RegExp(word.split(/\s+/).map(escape).join("\\s+"), "giu");
   const ranges = [];
   let found = pattern.exec(text);
   while (found !== null && ranges.length < limit) {

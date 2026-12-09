@@ -1155,7 +1155,7 @@ class NowAssetsTest(unittest.TestCase):
         self.assertIn('(before || "").replace(DOC_LINK_ROW, "") !== after.replace(DOC_LINK_ROW, "")', merge)
         self.assertIn('ui.detail.querySelectorAll(".doc-view > .link")', merge)
         self.assertIn("shown.forEach((row, i) => row.replaceWith(next[i]));", merge)
-        self.assertIn("if (force && (text === pane.html || (merge && merge(pane.html, text)))) return true;", js)
+        self.assertIn("if (force && text === pane.html) return true;\n      if (force && merge && merge(pane.html, text)) {", js)
         # 取り直しの入れ替えでは、検索の印へ送らない
         self.assertIn("setupDetail(refreshed);", js)
         self.assertIn('const docMark = refreshed ? null : ui.detail.querySelector(".doc-view .md mark:not(.find)");',
@@ -1404,9 +1404,14 @@ class FindAssetsTest(unittest.TestCase):
             "findRanges('abc', '   ', 10),"
             "findRanges('ab ab ab', 'ab', 2),"
             "findRanges('(a)[b]\\\\c', ')[b]\\\\', 10),"
+            # 段落の中の改行（折り返し）や続いた空白は、描くと1つの空白になるので、語の中の空白と一致させる
+            "findRanges('The login\\nflow is  here.', 'login flow', 10),"
+            "findRanges('The login\\nflow is  here.', 'is here', 10),"
+            # ブロックの境の印（空白でない文字）はまたがない
+            "findRanges('a\\u0000b', 'a b', 10),"
             "]));"))
         self.assertEqual(got, [[[0, 5], [11, 16]], [[4, 7]], [[0, 2], [2, 4]], [[0, 3], [5, 8]], [], [[0, 2], [3, 5]],
-                               [[2, 7]]])
+                               [[2, 7]], [[4, 14]], [[15, 23]], []])
 
     @unittest.skipIf(shutil.which("node") is None, "node がありません")
     def test_find_splits_across_inline_nodes(self):
@@ -1424,12 +1429,36 @@ class FindAssetsTest(unittest.TestCase):
         load = js[js.index("function load(name, url, force, merge)"):js.index("function failPane")]
         self.assertIn("runFind(", load)
         self.assertLess(load.index("afterSwap[name]"), load.index("runFind("))
-        self.assertIn("runFind(true)", _function(js, "readMore"))
+        self.assertIn("refindIfOpen()", _function(js, "readMore"))
         # 印で包むとブラウザのスクロールの錨がずれるので、探し直しでは（取り直しでも、ほかの物を出したときでも）
         # 前のスクロールの位置に戻す
         run = _function(js, "runFind")
         self.assertIn("const top = ui.detail.scrollTop;", run)
         self.assertIn("\n  ui.detail.scrollTop = top;", run)
+
+    def test_find_follows_partial_updates(self):
+        # 全体を入れ替えずに中身が変わったら（資料の結び付いた会話の行の差し替え、読み足し、行の開け閉め、空にした・
+        # 読めなかった）、探し直す。古い印を数えたまま、外れた印へ移らない
+        js = _asset("app.js")
+        refind = _function(js, "refindIfOpen")
+        self.assertIn("ui.find.hidden", refind)
+        self.assertIn("runFind(true)", refind)
+        load = js[js.index("function load(name, url, force, merge)"):js.index("function failPane")]
+        merged = load[load.index("merge(pane.html, text)"):]
+        self.assertIn("refindIfOpen()", merged[:merged.index("return true;")])
+        for name in ("failPane", "clearDetail", "toggleRows", "toggleDir", "toggleMore", "readMore", "failMermaid",
+                     "dropMermaid"):
+            self.assertIn("refindIfOpen()", _function(js, name), name)
+        # 描けなかった図を描き直せたら（表示の切り替えなど）、そのコードはまた数えない
+        self.assertIn("refindIfOpen()", _function(js, "showMermaid"))
+
+    def test_find_does_not_carry_the_number_to_a_new_word(self):
+        # 打っている途中（探すのを待っている間）に取り直しが来ても、待っている探しを消さず、前の語の番号を新しい語に
+        # 当てない（待っていた探しが、見えている所の一致へ送る）
+        run = _function(_asset("app.js"), "runFind")
+        self.assertNotIn("clearTimeout", run)
+        self.assertIn("const same = word === findWord;", run)
+        self.assertIn("keep && same ? keptIndex(old, findHits.length) : -1", run)
 
     def test_find_bar_sits_under_the_tabs(self):
         html = _asset("index.html")
@@ -1454,10 +1483,15 @@ class FindAssetsTest(unittest.TestCase):
         collect = _function(js, "findText")
         for part in ("iframe", "button", "input", "select", "textarea", "[hidden]", "getComputedStyle"):
             self.assertIn(part, collect)
-        # 図の元のコードは、描いている途中も描けた後も数えない（取り直しのたびに数が揺れないように）。描けなかった
-        # 図（失敗の文がある）のコードだけは、それしか読めないので探す
+        # 枠を付けた図の元のコードは、描いている途中も描けた後も数えない（取り直しのたびに数が揺れないように）。描けな
+        # かった図（失敗の文がある）のコードは、それしか読めないので探す
         self.assertIn('node.matches(".mermaid-src")', collect)
         self.assertIn('querySelector(".mermaid-error")', collect)
+        # 枠のない図（描かない所や、枠を外した図）のコードは、文字として見えているので探す
+        self.assertIn('querySelector("iframe.mermaid-frame")', collect)
+        # ブロックの境には空白でない印を入れる（語の中の空白は改行にも一致するので、境をまたがないように）
+        self.assertIn('text += "\\u0000";', collect)
+        self.assertNotIn('"\\n"', collect)
         self.assertIn("openAround(", _function(js, "showFindHit"))
         # 印は要素を作って包む（語を HTML にしない）
         marks = _function(js, "markFindRanges")
