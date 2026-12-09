@@ -33,6 +33,8 @@
 <span id="opts-slot"></span>
 </span>
 <span class="idx"><span id="status"></span><span id="counts"></span></span>
+<button id="toggle-left" type="button" aria-pressed="true">左</button>
+<button id="toggle-list" type="button" aria-pressed="true">中央</button>
 <span class="textsize" role="group" aria-label="文字の大きさ"><button id="text-down" type="button" aria-label="文字を小さく" title="文字を小さく">A−</button><button id="text-reset" type="button" title="元の大きさに戻す">100%</button><button id="text-up" type="button" aria-label="文字を大きく" title="文字を大きく">A＋</button></span>
 <button id="theme" type="button">表示：自動</button>
 <button id="reindex">更新</button>
@@ -72,6 +74,8 @@
 <nav id="tabs" role="tablist" aria-label="タブ" hidden></nav>
 <section id="pane-detail" aria-label="詳細"></section>
 </div>
+<div class="col-handle" data-col="left" aria-hidden="true"></div>
+<div class="col-handle" data-col="list" aria-hidden="true"></div>
 </main>
 <div id="toast" role="status" aria-live="polite" hidden></div>
 <div id="confirm" role="alertdialog" aria-modal="true" aria-label="確認" hidden></div>

@@ -879,7 +879,7 @@ class TabsAssetsTest(unittest.TestCase):
         self.assertLess(right.index('<nav id="tabs" role="tablist" aria-label="タブ" hidden>'),
                         right.index('<section id="pane-detail"'))
         css = _asset("app.css")
-        self.assertIn("var(--left-width) var(--list-width) minmax(0, 1fr)", _rule(css, "#panes"))
+        self.assertIn("var(--left-eff) var(--list-eff) minmax(0, 1fr)", _rule(css, "#panes"))
         self.assertIn("flex-direction: column", _rule(css, "#pane-right"))
 
     def test_tabs_are_kept_for_the_window(self):
@@ -1308,6 +1308,77 @@ class LayoutAssetsTest(unittest.TestCase):
         self.assertIn('setProperty("--text-scale"', _function(js, "applyLayout"))
         # 覚えた値は、読むときも確かめる
         self.assertIn("cleanLayout(JSON.parse(localStorage.getItem(LAYOUT_KEY)", js)
+
+    def test_header_status_shrinks_before_the_buttons(self):
+        # 文字を大きくしても、上の帯の右のボタン（更新など）を窓の外へ押し出さない。索引の状態を先に「…」で切る
+        css = _asset("app.css")
+        idx = _rule(css, ".idx")
+        for part in ("min-width: 0", "overflow: hidden", "text-overflow: ellipsis", "white-space: nowrap"):
+            self.assertIn(part, idx)
+        self.assertNotIn("flex: none", idx)
+
+
+class ColumnsAssetsTest(unittest.TestCase):
+    """カラムの幅（境目のつまみ）と、左・中央のカラムを隠す切り替え。"""
+
+    def test_columns_have_fixed_grid_places(self):
+        css = _asset("app.css")
+        for selector, column in (("#pane-left", "1"), ("#pane-list", "2"), ("#pane-right", "3")):
+            self.assertIn("grid-column: %s" % column, _rule(css, selector))
+        panes = _rule(css, "#panes")
+        self.assertIn("position: relative", panes)
+        self.assertIn("var(--left-eff) var(--list-eff) minmax(0, 1fr)", panes)
+        # 右のカラムは 360px より狭くしない（中央を先に縮める）
+        start = panes.index("--list-eff:")
+        self.assertIn("360px", panes[start:panes.index(";", start)])
+        # 左を隠したときも、窓が狭いときと同じ所に絞り込みを出す
+        for part in ("body.hide-left #pane-left", "body.hide-left .narrow", "body.hide-list #pane-list",
+                     "body.hide-left { --left-eff: 0px; }", "body.col-dragging iframe"):
+            self.assertIn(part, css)
+        narrow = css[css.index("@media (max-width: 1199.98px)"):]
+        self.assertIn("--left-eff: 0px", narrow[:narrow.index("\n}\n")])
+        self.assertNotIn("body.reading", css)
+        # つまみは境目に置く。隠したカラムのつまみは出さない
+        self.assertIn("calc(var(--left-eff) - 3px)", css)
+        self.assertIn("calc(var(--left-eff) + var(--list-eff) - 3px)", css)
+        self.assertIn("cursor: col-resize", css)
+
+    def test_column_buttons_and_handles(self):
+        html = _asset("index.html")
+        top = html[html.index('<header id="top">'):html.index("</header>")]
+        self.assertLess(top.index('id="toggle-left"'), top.index('id="text-down"'))
+        self.assertIn('<button id="toggle-left" type="button" aria-pressed="true">左</button>', top)
+        self.assertIn('<button id="toggle-list" type="button" aria-pressed="true">中央</button>', top)
+        panes = html[html.index('<main id="panes">'):html.index("</main>")]
+        self.assertIn('<div class="col-handle" data-col="left" aria-hidden="true"></div>', panes)
+        self.assertIn('<div class="col-handle" data-col="list" aria-hidden="true"></div>', panes)
+        js = _asset("app.js")
+        self.assertIn("setPointerCapture", _function(js, "onColumnPointerDown"))
+        self.assertIn("col-dragging", _function(js, "onColumnPointerDown"))
+        self.assertIn("saveLayout()", _function(js, "onColumnPointerUp"))
+        self.assertNotIn("saveLayout()", _function(js, "onColumnPointerMove"))  # 動かす間は覚えない
+        self.assertIn("layout.hideLeft", _function(js, "placeListOptions"))
+        apply = _function(js, "applyLayout")
+        for part in ('setProperty("--left-width"', 'setProperty("--list-width"', '"hide-left"', '"hide-list"'):
+            self.assertIn(part, apply)
+        # 会話の「中央を畳む」は同じ設定。会話を離れても戻さない
+        self.assertIn('toggleColumn("list")', js[js.index('"fold":'):js.index("\n", js.index('"fold":'))])
+        self.assertNotIn("setReading", js)
+        self.assertNotIn("reading", _function(js, "setupDetail"))
+        # 中央を隠している間は、見えない一覧の選択を動かさない
+        self.assertIn("layout.hideList", _function(js, "moveSelection"))
+        self.assertIn("layout.hideList", _function(js, "openSelectedConversation"))
+
+    @unittest.skipIf(shutil.which("node") is None, "node がありません")
+    def test_column_width_follows_the_pointer(self):
+        js = _asset("app.js")
+        script = ("const ui = { panes: { getBoundingClientRect: () => ({ left: 10 }) },"
+                  " list: { getBoundingClientRect: () => ({ left: 230 }) } };"
+                  "function columnWidth(name, clientX) {\n%s\n}\n" % _function(js, "columnWidth") +
+                  "process.stdout.write(JSON.stringify([columnWidth('left', 260), columnWidth('list', 600)]));")
+        out = subprocess.run([shutil.which("node"), "-e", script], capture_output=True, text=True, timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(json.loads(out.stdout), [250, 370])
 
 
 class MakeDemoTest(unittest.TestCase):

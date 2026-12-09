@@ -145,9 +145,20 @@ function nextScale(scale, step) {
   return TEXT_SCALES[Math.min(Math.max(index + (step === "up" ? 1 : -1), 0), TEXT_SCALES.length - 1)];
 }
 
-// 今の並びを画面に当てる（CSS の変数とボタンの状態）
+// 今の並びを画面に当てる（CSS の変数、body の class、ボタンの状態）
 function applyLayout() {
+  document.documentElement.style.setProperty("--left-width", layout.leftWidth + "px");
+  document.documentElement.style.setProperty("--list-width", layout.listWidth + "px");
   document.documentElement.style.setProperty("--text-scale", String(layout.textScale));
+  document.body.classList.toggle("hide-left", layout.hideLeft);
+  document.body.classList.toggle("hide-list", layout.hideList);
+  for (const [id, hidden, name] of [["toggle-left", layout.hideLeft, "左"], ["toggle-list", layout.hideList, "中央"]]) {
+    const button = document.getElementById(id);
+    if (!button) continue;
+    button.setAttribute("aria-pressed", hidden ? "false" : "true");
+    button.title = name + "のカラムを" + (hidden ? "出す" : "隠す");
+  }
+  syncFoldButton();
   const down = document.getElementById("text-down");
   const reset = document.getElementById("text-reset");
   const up = document.getElementById("text-up");
@@ -174,11 +185,68 @@ function setLayout(changes) {
   layout = cleanLayout(Object.assign({}, layout, changes));
   applyLayout();
   saveLayout();
+  placeListOptions(); // 左を隠したら、一覧の表示の設定を上の帯へ
   markWideCode();
 }
 
 function stepText(step) {
   setLayout({ textScale: nextScale(layout.textScale, step) });
+}
+
+// 「左」「中央」で、そのカラムを隠す・出す（会話の「中央を畳む」も同じ設定）
+function toggleColumn(name) {
+  setLayout(name === "left" ? { hideLeft: !layout.hideLeft } : { hideList: !layout.hideList });
+}
+
+// 会話の見出しの「中央を畳む」の文字を、今の並びに合わせる
+function syncFoldButton() {
+  const fold = document.querySelector('#pane-detail .conv [data-action="fold"]');
+  if (!fold) return;
+  fold.textContent = layout.hideList ? "中央を戻す" : "中央を畳む";
+  fold.setAttribute("aria-pressed", layout.hideList ? "true" : "false");
+}
+
+// 境目のつまみ：押したまま横に動かして、左か中央のカラムの幅を変える。動かす間は画面に当てるだけで、
+// 離したときに覚える（アプリにも送る）。ダブルクリックで既定の幅に戻す
+let columnDrag = null; // 動かしているつまみ（{ name, handle }）
+
+function onColumnPointerDown(event) {
+  const handle = event.target.closest && event.target.closest(".col-handle");
+  if (!handle || event.button !== 0) return;
+  event.preventDefault();
+  columnDrag = { name: handle.dataset.col, handle: handle };
+  handle.setPointerCapture(event.pointerId);
+  handle.classList.add("on");
+  document.body.classList.add("col-dragging");
+}
+
+function onColumnPointerMove(event) {
+  if (!columnDrag) return;
+  const key = columnDrag.name === "left" ? "leftWidth" : "listWidth";
+  layout = cleanLayout(Object.assign({}, layout, { [key]: columnWidth(columnDrag.name, event.clientX) }));
+  applyLayout();
+}
+
+function onColumnPointerUp() {
+  if (!columnDrag) return;
+  columnDrag.handle.classList.remove("on");
+  columnDrag = null;
+  document.body.classList.remove("col-dragging");
+  saveLayout();
+  markWideCode();
+}
+
+function onColumnDoubleClick(event) {
+  const handle = event.target.closest && event.target.closest(".col-handle");
+  if (!handle) return;
+  setLayout(handle.dataset.col === "left" ? { leftWidth: LAYOUT_DEFAULT.leftWidth }
+    : { listWidth: LAYOUT_DEFAULT.listWidth });
+}
+
+// ポインターの位置からの幅：左は3つのペインの左の端から、中央は中央のペインの左の端から（範囲は cleanLayout）
+function columnWidth(name, clientX) {
+  const from = name === "left" ? ui.panes : ui.list;
+  return clientX - from.getBoundingClientRect().left;
 }
 
 applyLayout(); // 表示と同じく、できるだけ早く
@@ -197,6 +265,7 @@ const ui = {
   banner: byId("banner"),
   paneLeft: byId("pane-left"),
   left: byId("left"),
+  panes: byId("panes"),
   list: byId("pane-list"), // 中央の列（スクロールする箱）。中に束（now）と一覧（listBox）がある
   now: byId("now"),
   listBox: byId("list"),
@@ -236,7 +305,6 @@ let lastUpdate; // /api/status の last_update_at（変わったら一覧を取�
 let lastNowSig; // /api/status の now.sig（動いている会話の状態が変わったら、束と一覧を取り直す）
 let shownTurn = -1; // アプリに送った「あなたの番」の数
 let lastStatus = null;
-let reading = false; // 会話を読むときに中央の列を畳んでいるか
 let marks = []; // 会話の止まる所：一致したターンの <mark>（印のないターンは、そのターンの最初の要素）
 let markIndex = -1;
 let hitTurns = []; // 会話の中の検索で一致したターン（古い順。.conv の data-turns）
@@ -687,6 +755,7 @@ function selectRow(row, push) {
 }
 
 function moveSelection(step) {
+  if (layout.hideList) return; // 隠した一覧の選択は動かさない
   const rows = selectableRows();
   if (!rows.length) return;
   const current = ui.list.querySelector(".row.on");
@@ -1099,7 +1168,7 @@ const ACTIONS = {
   "open-place": (button) => act("/api/open-place", { place_id: Number(button.dataset.place), how: button.dataset.how }),
   "docs": (button) => go({ v: "docs", p: button.dataset.place || "", k: "", d: "", q: "", s: "", c: "", t: "", i: "" },
     true),
-  "fold": () => setReading(!reading),
+  "fold": () => toggleColumn("list"),
   "read-more": (button) => readMore(button),
   // タスク
   "task-stage": (button) => writeTask("/api/task-stage", button, { stage: button.dataset.stage }),
@@ -1539,8 +1608,8 @@ function setupDetail(refreshed) {
     toggle.setAttribute("aria-expanded", "false");
   }
   const conv = ui.detail.querySelector(".conv");
+  syncFoldButton();
   if (!conv) {
-    setReading(false);
     const docMark = refreshed ? null : ui.detail.querySelector(".doc-view .md mark"); // 資料の最初の印へ送る
     if (docMark) {
       openAround(docMark);
@@ -1548,7 +1617,6 @@ function setupDetail(refreshed) {
     }
     return;
   }
-  setReading(reading);
   const anchor = state.t ? document.getElementById("turn-" + state.t) : null;
   if (anchor) anchor.scrollIntoView({ block: "start" });
   else ui.detail.scrollTop = ui.detail.scrollHeight; // ターンの指定がなければ、最後の発言から読む
@@ -1617,18 +1685,6 @@ function showMark(index, scroll) {
     // 読み込んである止まる所の端でも、その向きに一致したターンが残っていれば押せる
     button.disabled = button.dataset.dir === "prev" ? index <= 0 && position <= 0
       : index >= marks.length - 1 && position >= hitTurns.length - 1;
-  }
-}
-
-// 「中央を畳む」：会話を読むときだけ中央の列を隠す
-function setReading(on) {
-  const conv = ui.detail.querySelector(".conv");
-  reading = Boolean(on && conv);
-  document.body.classList.toggle("reading", reading);
-  const fold = conv && conv.querySelector('[data-action="fold"]');
-  if (fold) {
-    fold.textContent = reading ? "中央を戻す" : "中央を畳む";
-    fold.setAttribute("aria-pressed", reading ? "true" : "false");
   }
 }
 
@@ -2494,7 +2550,7 @@ function fillSelect(select, rows, attribute, value) {
 }
 
 function placeListOptions() {
-  const home = narrowWindow.matches ? ui.optsSlot : ui.paneLeft;
+  const home = narrowWindow.matches || layout.hideLeft ? ui.optsSlot : ui.paneLeft;
   if (ui.listOpts.parentNode !== home) home.append(ui.listOpts);
 }
 
@@ -2563,7 +2619,7 @@ function onKey(event) {
   if (slash) {
     event.preventDefault();
     focusSearch();
-  } else if ((event.key === "ArrowDown" || event.key === "ArrowUp") && plain) {
+  } else if ((event.key === "ArrowDown" || event.key === "ArrowUp") && plain && !layout.hideList) {
     event.preventDefault();
     // ボタンを押した後でも、続く Enter が一覧の選択に効くよう、ボタンから離れる
     if (active && active.matches("button, a, summary")) active.blur();
@@ -2596,7 +2652,7 @@ function focusSearch() {
 }
 
 function openSelectedConversation() {
-  if (state.v !== "sessions" || !state.s || state.d || state.c) return;
+  if (layout.hideList || state.v !== "sessions" || !state.s || state.d || state.c) return; // 隠した一覧では選ばない
   const turns = rowTurns(state.s).split(",").filter(Boolean);
   const turn = turns.length ? turns[Math.min(Number(state.i || 0), turns.length - 1)] : "";
   go({ c: "1", t: turn }, true);
@@ -2710,6 +2766,13 @@ ui.role.addEventListener("change", () => refine({ role: ui.role.value }));
 ui.order.addEventListener("change", () => refine({ order: ui.order.value }));
 byId("reindex").addEventListener("click", reindex);
 byId("theme").addEventListener("click", cycleTheme);
+byId("toggle-left").addEventListener("click", () => toggleColumn("left"));
+byId("toggle-list").addEventListener("click", () => toggleColumn("list"));
+ui.panes.addEventListener("pointerdown", onColumnPointerDown);
+ui.panes.addEventListener("pointermove", onColumnPointerMove);
+ui.panes.addEventListener("pointerup", onColumnPointerUp);
+ui.panes.addEventListener("pointercancel", onColumnPointerUp);
+ui.panes.addEventListener("dblclick", onColumnDoubleClick);
 byId("text-down").addEventListener("click", () => stepText("down"));
 byId("text-reset").addEventListener("click", () => stepText("reset"));
 byId("text-up").addEventListener("click", () => stepText("up"));
