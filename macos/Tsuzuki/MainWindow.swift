@@ -23,6 +23,12 @@ final class MainWindowController: NSWindowController, WKNavigationDelegate, WKUI
     private static let themeMessage = "tsuzukiTheme"
     private static let retryMessage = "tsuzukiRetry"
     private static let badgeMessage = "tsuzukiBadge"  // 「あなたの番」の数。Dock のアイコンに出す
+    // カラムの幅・隠す・文字の大きさ（画面の LAYOUT_KEY と同じ形の JSON）。ポートが毎回変わるので、アプリが覚えて渡す
+    private static let layoutMessage = "tsuzukiLayout"
+    private static let layoutDefaultsKey = "layout"
+    private static let layoutStorageKey = "tsuzuki-layout"
+    private static let layoutMaxBytes = 4096
+    private static let textScales: [Double] = [0.9, 1, 1.1, 1.2, 1.35, 1.5]  // 画面の TEXT_SCALES と同じ
 
     private let webView: WKWebView
     private var serverURL: URL?
@@ -56,6 +62,7 @@ final class MainWindowController: NSWindowController, WKNavigationDelegate, WKUI
         contents.add(relay, name: Self.themeMessage)
         contents.add(relay, name: Self.retryMessage)
         contents.add(relay, name: Self.badgeMessage)
+        contents.add(relay, name: Self.layoutMessage)
         webView.navigationDelegate = self
         webView.uiDelegate = self
     }
@@ -75,7 +82,7 @@ final class MainWindowController: NSWindowController, WKNavigationDelegate, WKUI
     func show(url: URL) {
         showingFailure = false
         serverURL = url
-        installThemeScript()
+        installStartScript()
         webView.load(URLRequest(url: url))
     }
 
@@ -89,6 +96,13 @@ final class MainWindowController: NSWindowController, WKNavigationDelegate, WKUI
             <button type="button" onclick="window.webkit.messageHandlers.tsuzukiRetry.postMessage('')">もう一度</button>
             """
         webView.loadHTMLString(Self.page(body: body), baseURL: nil)
+    }
+
+    // 表示 > 文字を大きく・小さく・元の大きさに。画面の「A＋」「A−」「100%」と同じ事件を送る
+    func sendTextSize(_ step: String) {
+        guard ["up", "down", "reset"].contains(step), !showingFailure, serverURL != nil else { return }
+        let script = "document.dispatchEvent(new CustomEvent(\"tsuzuki-text-size\", {detail: \"\(step)\"}))"
+        webView.evaluateJavaScript(script, completionHandler: nil)
     }
 
     func reload() {
@@ -106,7 +120,11 @@ final class MainWindowController: NSWindowController, WKNavigationDelegate, WKUI
         switch message.name {
         case Self.themeMessage:
             UserDefaults.standard.set(Self.validTheme(message.body as? String), forKey: Self.themeDefaultsKey)
-            installThemeScript()  // 入れ直さないと、読み込み直したときに前の値へ戻る
+            installStartScript()  // 入れ直さないと、読み込み直したときに前の値へ戻る
+        case Self.layoutMessage:
+            guard let layout = Self.cleanLayout(message.body) else { return }
+            UserDefaults.standard.set(layout, forKey: Self.layoutDefaultsKey)
+            installStartScript()
         case Self.retryMessage:
             if showingFailure {
                 onRetry?()
@@ -186,21 +204,70 @@ final class MainWindowController: NSWindowController, WKNavigationDelegate, WKUI
         validTheme(UserDefaults.standard.string(forKey: themeDefaultsKey))
     }
 
-    // 覚えた表示を、読み込みの最初に localStorage へ入れる（ポートが毎回変わり、localStorage が引き継がれないため）
-    private func installThemeScript() {
+    // 画面から来た並びの設定を確かめて、決まった5つの値だけの JSON に書き直す。読めなければ nil。
+    // 幅は丸めて範囲に収め、隠すは true のときだけ true、文字の大きさは決まった段のどれかでなければ 1（画面の cleanLayout と同じ）
+    static func cleanLayout(_ body: Any?) -> String? {
+        guard let text = body as? String, text.utf8.count <= layoutMaxBytes,
+              let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)),
+              let given = object as? [String: Any] else { return nil }
+        let clean: [String: Any] = [
+            "leftWidth": width(given["leftWidth"], in: 160...420, otherwise: 215),
+            "listWidth": width(given["listWidth"], in: 240...720, otherwise: 375),
+            "hideLeft": isTrue(given["hideLeft"]),
+            "hideList": isTrue(given["hideList"]),
+            "textScale": scale(given["textScale"]),
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: clean, options: [.sortedKeys]) else { return nil }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    // JSON の数（true・false は数とみなさない）
+    private static func number(_ value: Any?) -> Double? {
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+        let double = number.doubleValue
+        return double.isFinite ? double : nil
+    }
+
+    private static func width(_ value: Any?, in range: ClosedRange<Int>, otherwise: Int) -> Int {
+        guard let double = number(value) else { return otherwise }
+        let rounded = double.rounded()
+        if rounded <= Double(range.lowerBound) { return range.lowerBound }
+        if rounded >= Double(range.upperBound) { return range.upperBound }
+        return Int(rounded)
+    }
+
+    private static func isTrue(_ value: Any?) -> Bool {
+        guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else { return false }
+        return number.boolValue
+    }
+
+    private static func scale(_ value: Any?) -> Double {
+        guard let double = number(value), textScales.contains(double) else { return 1 }
+        return double
+    }
+
+    private static func savedLayout() -> String? {
+        cleanLayout(UserDefaults.standard.string(forKey: layoutDefaultsKey))
+    }
+
+    // 覚えた表示と並びを、読み込みの最初に localStorage へ入れる（ポートが毎回変わり、localStorage が引き継がれないため）
+    private func installStartScript() {
         let contents = webView.configuration.userContentController
         contents.removeAllUserScripts()
-        contents.addUserScript(WKUserScript(source: Self.themeScript(Self.savedTheme()),
+        contents.addUserScript(WKUserScript(source: Self.startScript(theme: Self.savedTheme(), layout: Self.savedLayout()),
                                             injectionTime: .atDocumentStart,
                                             forMainFrameOnly: true))
     }
 
-    private static func themeScript(_ theme: String) -> String {
+    private static func startScript(theme: String, layout: String?) -> String {
         let key = jsonString(themeStorageKey)
-        let statement = theme.isEmpty
+        var statements = theme.isEmpty
             ? "localStorage.removeItem(\(key));"
             : "localStorage.setItem(\(key), \(jsonString(theme)));"
-        return "try { \(statement) } catch (e) {}"
+        if let layout = layout {
+            statements += " localStorage.setItem(\(jsonString(layoutStorageKey)), \(jsonString(layout)));"
+        }
+        return "try { \(statements) } catch (e) {}"
     }
 
     // 文字列を JSON（そのまま JavaScript の文字列）の書き方にする

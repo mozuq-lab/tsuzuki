@@ -120,5 +120,27 @@ class BuildAppTest(unittest.TestCase):
         subprocess.run(["codesign", "--verify", "--strict", str(out)], check=True)
 
 
+class LayoutRelayTest(unittest.TestCase):
+    def test_app_keeps_the_same_ranges_as_the_page(self):
+        js = (ROOT / "src" / "tsuzuki" / "ui" / "app.js").read_text(encoding="utf-8")
+        swift = (ROOT / "macos" / "Tsuzuki" / "MainWindow.swift").read_text(encoding="utf-8")
+        self.assertIn('const LAYOUT_RANGES = { leftWidth: [160, 420], listWidth: [240, 720] };', js)
+        self.assertIn("const TEXT_SCALES = [0.9, 1, 1.1, 1.2, 1.35, 1.5];", js)
+        self.assertIn('const LAYOUT_KEY = "tsuzuki-layout";', js)
+        for part in ("160...420", "240...720", "[0.9, 1, 1.1, 1.2, 1.35, 1.5]", '"tsuzukiLayout"',
+                     '"tsuzuki-layout"', "message.frameInfo.isMainFrame", "JSONSerialization"):
+            self.assertIn(part, swift)
+        send = swift[swift.index("func sendTextSize"):swift.index("\n    }\n", swift.index("func sendTextSize"))]
+        self.assertIn('["up", "down", "reset"].contains(step)', send)
+        self.assertIn("showingFailure", send)
+        menu = (ROOT / "macos" / "Tsuzuki" / "MainMenu.swift").read_text(encoding="utf-8")
+        for part in ('"文字を大きく"', '"文字を小さく"', '"文字を元の大きさに"', 'key: "+"', 'key: "-"', 'key: "0"'):
+            self.assertIn(part, menu)
+        delegate = (ROOT / "macos" / "Tsuzuki" / "main.swift").read_text(encoding="utf-8")
+        for name, step in (("textBigger", "up"), ("textSmaller", "down"), ("textActual", "reset")):
+            self.assertIn("@objc func %s(_ sender: Any?)" % name, delegate)
+            self.assertIn('sendTextSize("%s")' % step, delegate)
+
+
 if __name__ == "__main__":
     unittest.main()

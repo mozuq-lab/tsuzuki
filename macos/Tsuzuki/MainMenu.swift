@@ -31,6 +31,11 @@ enum MainMenu {
         // target なし。ウィンドウの中身が WKWebView なので、レスポンダーチェーンで届く
         view.addItem(item("戻る", #selector(WKWebView.goBack(_:)), key: "["))
         view.addItem(item("進む", #selector(WKWebView.goForward(_:)), key: "]"))
+        view.addItem(.separator())
+        // AppDelegate が受けて、画面の「A＋」「A−」「100%」と同じことをする
+        view.addItem(item("文字を大きく", Selector(("textBigger:")), key: "+"))
+        view.addItem(item("文字を小さく", Selector(("textSmaller:")), key: "-"))
+        view.addItem(item("文字を元の大きさに", Selector(("textActual:")), key: "0"))
 
         let window = submenu(in: main, title: "ウィンドウ")
         window.addItem(item("閉じる", #selector(NSWindow.performClose(_:)), key: "w"))

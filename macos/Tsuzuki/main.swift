@@ -38,6 +38,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         windowController?.reload()
     }
 
+    // 表示 > 文字を大きく（⌘+）・小さく（⌘-）・元の大きさに（⌘0）
+    @objc func textBigger(_ sender: Any?) {
+        windowController?.sendTextSize("up")
+    }
+
+    @objc func textSmaller(_ sender: Any?) {
+        windowController?.sendTextSize("down")
+    }
+
+    @objc func textActual(_ sender: Any?) {
+        windowController?.sendTextSize("reset")
+    }
+
     private func startServer() {
         windowController?.showStarting()
         server?.start()
