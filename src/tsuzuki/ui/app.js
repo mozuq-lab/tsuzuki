@@ -104,6 +104,85 @@ applyTheme(); // できるだけ早く（ちらつきを抑える）
 if (darkQuery.addEventListener) darkQuery.addEventListener("change", applyTheme);
 else darkQuery.addListener(applyTheme);
 
+// カラムの幅・隠したカラム・文字の大きさ（まとめて「並び」）。localStorage の LAYOUT_KEY に JSON で覚える。
+// 読み書きは try の中（使えなくても、この画面の間は効く）。読んだ値も cleanLayout で確かめる。
+// アプリ（Tsuzuki.app）は起動のたびにポートが変わり localStorage が引き継がれないので、表示と同じく、変えた値をアプリにも送る
+// 見た目は CSS の変数（CSSOM の setProperty。style 属性は CSP で止まる）と body の class で変える
+const LAYOUT_KEY = "tsuzuki-layout";
+const LAYOUT_DEFAULT = { leftWidth: 215, listWidth: 375, hideLeft: false, hideList: false, textScale: 1 };
+const LAYOUT_RANGES = { leftWidth: [160, 420], listWidth: [240, 720] };
+const TEXT_SCALES = [0.9, 1, 1.1, 1.2, 1.35, 1.5];
+let layout = LAYOUT_DEFAULT;
+try {
+  layout = cleanLayout(JSON.parse(localStorage.getItem(LAYOUT_KEY)));
+} catch (error) {
+  layout = cleanLayout(null);
+}
+
+// 並びの値を確かめる：5つのキーだけを持つ物にする。幅は整数に丸めて範囲に収め、真偽は true のときだけ真、
+// 文字の大きさは段のどれかでなければ 1。物でない値や数でない幅は既定
+function cleanLayout(value) {
+  const given = value && typeof value === "object" && !Array.isArray(value) ? value : {};
+  const out = Object.assign({}, LAYOUT_DEFAULT);
+  for (const key of Object.keys(LAYOUT_RANGES)) {
+    const number = given[key];
+    if (typeof number !== "number" || !Number.isFinite(number)) continue;
+    const [low, high] = LAYOUT_RANGES[key];
+    out[key] = Math.min(Math.max(Math.round(number), low), high);
+  }
+  out.hideLeft = given.hideLeft === true;
+  out.hideList = given.hideList === true;
+  out.textScale = TEXT_SCALES.includes(given.textScale) ? given.textScale : 1;
+  return out;
+}
+
+// 文字の大きさの次の段。step は "up"・"down"・"reset"（ほかは変えない）。端の段ではそのまま
+function nextScale(scale, step) {
+  if (step === "reset") return 1;
+  if (step !== "up" && step !== "down") return scale;
+  const index = TEXT_SCALES.indexOf(scale);
+  if (index < 0) return 1;
+  return TEXT_SCALES[Math.min(Math.max(index + (step === "up" ? 1 : -1), 0), TEXT_SCALES.length - 1)];
+}
+
+// 今の並びを画面に当てる（CSS の変数とボタンの状態）
+function applyLayout() {
+  document.documentElement.style.setProperty("--text-scale", String(layout.textScale));
+  const down = document.getElementById("text-down");
+  const reset = document.getElementById("text-reset");
+  const up = document.getElementById("text-up");
+  if (reset) reset.textContent = Math.round(layout.textScale * 100) + "%";
+  if (down) down.disabled = layout.textScale <= TEXT_SCALES[0];
+  if (up) up.disabled = layout.textScale >= TEXT_SCALES[TEXT_SCALES.length - 1];
+}
+
+function saveLayout() {
+  try {
+    localStorage.setItem(LAYOUT_KEY, JSON.stringify(layout));
+  } catch (error) {
+    // 保存できなくても、この画面の間は効く
+  }
+  try {
+    window.webkit.messageHandlers.tsuzukiLayout.postMessage(JSON.stringify(layout));
+  } catch (error) {
+    /* ブラウザでは何もしない（アプリのときだけ、並びをアプリに覚えさせる） */
+  }
+}
+
+// 並びを変えて、当てて、覚える。文字の大きさや幅が変わると、コードが横にはみ出すかどうかも変わる
+function setLayout(changes) {
+  layout = cleanLayout(Object.assign({}, layout, changes));
+  applyLayout();
+  saveLayout();
+  markWideCode();
+}
+
+function stepText(step) {
+  setLayout({ textScale: nextScale(layout.textScale, step) });
+}
+
+applyLayout(); // 表示と同じく、できるだけ早く
+
 const CSRF = metaContent("tsuzuki-csrf");
 const RESUME_DEFAULT = metaContent("tsuzuki-resume-default") || "vscode";
 const HEADLESS_DEFAULT = metaContent("tsuzuki-headless-in-list") === "1" ? "1" : "0";
@@ -2631,6 +2710,11 @@ ui.role.addEventListener("change", () => refine({ role: ui.role.value }));
 ui.order.addEventListener("change", () => refine({ order: ui.order.value }));
 byId("reindex").addEventListener("click", reindex);
 byId("theme").addEventListener("click", cycleTheme);
+byId("text-down").addEventListener("click", () => stepText("down"));
+byId("text-reset").addEventListener("click", () => stepText("reset"));
+byId("text-up").addEventListener("click", () => stepText("up"));
+// アプリの表示のメニュー（文字を大きく ⌘＋ など）は、この事件で届く（detail は "up"・"down"・"reset"）
+document.addEventListener("tsuzuki-text-size", (event) => stepText(event.detail));
 ui.qClear.addEventListener("click", clearSearch);
 if (narrowWindow.addEventListener) narrowWindow.addEventListener("change", placeListOptions);
 else narrowWindow.addListener(placeListOptions);

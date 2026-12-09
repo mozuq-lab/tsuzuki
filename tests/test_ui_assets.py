@@ -186,8 +186,10 @@ class UiAssetsTest(unittest.TestCase):
                      "navigator.clipboard.writeText", "/api/status", "/api/reindex", "/api/resume", "/api/open",
                      "/api/open-place", "/api/ticket-url", "location.reload()"):
             self.assertIn(part, js)
-        # 見た目は class と hidden で切り替える（style 属性は CSP で止まる）
-        self.assertNotIn(".style", js)
+        # 見た目は class と hidden で切り替える。CSS の変数だけは CSSOM で書く（style 属性は CSP で止まる）
+        self.assertEqual(re.findall(r"\.style\b(?!\.setProperty\(\"--)", js), [])
+        self.assertEqual(len(re.findall(r"\.style\.", js)),
+                         len(re.findall(r"document\.documentElement\.style\.setProperty\(\"--", js)))
         self.assertNotIn("setAttribute(\"style\"", js)
 
     def test_conversation_search_uses_its_own_key(self):
@@ -1248,6 +1250,64 @@ class MermaidAssetsTest(unittest.TestCase):
         self.assertTrue(library.rstrip().endswith(b'globalThis["mermaid"] = globalThis.__esbuild_esm_mermaid_nm'
                                                   b'["mermaid"].default;'))
         self.assertNotRegex(library.decode("utf-8"), r"(?i)</?script")
+
+
+class LayoutAssetsTest(unittest.TestCase):
+    """カラムの幅・隠したカラム・文字の大きさの設定と、文字の大きさのボタン。"""
+
+    @unittest.skipIf(shutil.which("node") is None, "node がありません")
+    def test_layout_values_are_cleaned(self):
+        js = _asset("app.js")
+        consts = "".join(re.search(r"\n(const %s = [^;]*;)" % name, js).group(1) + "\n"
+                         for name in ("LAYOUT_DEFAULT", "LAYOUT_RANGES", "TEXT_SCALES"))
+        script = consts + ("function cleanLayout(value) {\n%s\n}\nfunction nextScale(scale, step) {\n%s\n}\n"
+                           % (_function(js, "cleanLayout"), _function(js, "nextScale"))) + (
+            "const cases = [null, 'x', [], {leftWidth: 99, listWidth: 9999, hideLeft: 'true', hideList: true,"
+            " textScale: 1.2, extra: 1}, {leftWidth: 300.6, textScale: 1.3}, {leftWidth: NaN, listWidth: '300'}];"
+            "const steps = [[1, 'up'], [1.5, 'up'], [0.9, 'down'], [1.35, 'reset'], [1.1, 'x'], [1.2, 'down']];"
+            "process.stdout.write(JSON.stringify([cases.map(cleanLayout), steps.map(([s, t]) => nextScale(s, t))]));")
+        out = subprocess.run([shutil.which("node"), "-e", script], capture_output=True, text=True, timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        base = {"leftWidth": 215, "listWidth": 375, "hideLeft": False, "hideList": False, "textScale": 1}
+        cleaned, steps = json.loads(out.stdout)
+        self.assertEqual(cleaned[:3], [base, base, base])
+        self.assertEqual(cleaned[3], {"leftWidth": 160, "listWidth": 720, "hideLeft": False, "hideList": True,
+                                      "textScale": 1.2})
+        self.assertEqual(cleaned[4], dict(base, leftWidth=301))
+        self.assertEqual(cleaned[5], base)  # 数でない幅は既定
+        self.assertEqual(steps, [1.1, 1.5, 0.9, 1, 1.1, 1.1])
+
+    def test_every_font_size_follows_the_text_scale(self):
+        css = _asset("app.css")
+        self.assertIn("--text-scale: 1;", _rule(css, ":root"))
+        fixed = re.findall(r"font(?:-size)?:[^;{}]*\b\d+(?:\.\d+)?px(?![^;]*var\(--text-scale\))[^;]*;", css)
+        self.assertEqual(fixed, [])
+        self.assertIn("calc(13px * var(--text-scale))", _rule(css, "body"))
+
+    def test_text_columns_scale_with_text(self):
+        # 文字を大きくしても、カードの行の日時・種類・関わり・大きさの列が切れない
+        css = _asset("app.css")
+        for selector in (".task-card .doc.dc", ".task-card .doc.wk"):
+            self.assertIn("var(--text-scale)", _rule(css, selector))
+        for query in ("@container (max-width: 759.98px)", "@container (max-width: 599.98px)"):
+            block = css[css.index(query):css.index("\n}\n", css.index(query))]
+            self.assertIn("var(--text-scale)", block)
+
+    def test_text_size_buttons_and_storage(self):
+        html = _asset("index.html")
+        top = html[html.index('<header id="top">'):html.index("</header>")]
+        self.assertLess(top.index('id="text-down"'), top.index('id="theme"'))
+        for part in ('id="text-down"', 'id="text-reset"', 'id="text-up"', ">A−<", ">A＋<"):
+            self.assertIn(part, top)
+        js = _asset("app.js")
+        self.assertIn('const LAYOUT_KEY = "tsuzuki-layout";', js)
+        save = _function(js, "saveLayout")
+        self.assertIn("localStorage.setItem(LAYOUT_KEY", save)
+        self.assertIn("messageHandlers.tsuzukiLayout.postMessage(JSON.stringify(layout))", save)
+        self.assertIn('"tsuzuki-text-size"', js)
+        self.assertIn('setProperty("--text-scale"', _function(js, "applyLayout"))
+        # 覚えた値は、読むときも確かめる
+        self.assertIn("cleanLayout(JSON.parse(localStorage.getItem(LAYOUT_KEY)", js)
 
 
 class MakeDemoTest(unittest.TestCase):
