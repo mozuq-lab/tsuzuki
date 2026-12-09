@@ -164,7 +164,7 @@ PIN_SET = {True: "印を付けました", False: "印を外しました"}
 SEEN_SET = "見たことにしました"
 SEEN_STALE = "この会話の状態が変わりました。読み直します"
 SEEN_BUSY = "台帳がふさがっていて、書けませんでした。少し待ってから、もう一度押してください"
-NOT_TASK_DOC = "このタスクの資料ではありません"
+NOT_TASK_DOC = "このタスクの資料・作業用のファイルではありません"
 TASK_STATUSES = ("open", "done", "all")  # 一覧と左の状況の絞り込み（空は open）
 # http.server が自分で返す誤り（壊れた要求、知らない方法など）の文
 _HTTP_ERRORS = {400: "要求の形が正しくありません", 414: "要求が長すぎます", 431: "要求の見出しが大きすぎます",
@@ -1525,9 +1525,9 @@ def _api_task_trash(app: App, data: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _api_task_pin(app: App, data: Dict[str, Any]) -> Dict[str, Any]:
-    """資料に印を付ける（pin）・外す。印は台帳だけに書く（ファイルは変わらないので、タスクの読み直しはいらない）。
-    付けるのは、サーバーが作り直したそのタスクの資料の一覧（上限で切る前）にあるパスだけ。外すのは一覧を見ない
-    （消えたファイルの印も外せるように）。"""
+    """資料か作業用のファイルに印を付ける（pin）・外す。印は台帳だけに書く（ファイルは変わらないので、タスクの
+    読み直しはいらない）。付けるのは、サーバーが作り直したそのタスクの資料の一覧か作業用のファイルの一覧（どちらも
+    上限で切る前。カードと同じ読み方）にあるパスだけ。外すのは一覧を見ない（消えたファイルの印も外せるように）。"""
     task, path, pin = _task_text(data, "task"), _task_text(data, "path"), _task_flag(data, "pin")
     cfg = app.cfg
     with update_lock(app.ledger_dir), app.connect() as conn:
@@ -1539,10 +1539,10 @@ def _api_task_pin(app: App, data: Dict[str, Any]) -> Dict[str, Any]:
         if not pin:
             remove_pin(conn, task, folder, path)
             return _task_done(PIN_SET[False])
-        docs = taskviews.task_doc_paths(conn, task, home=app.home, exclude_dirs=cfg.doc_scan.exclude_dirs,
-                                        max_depth=cfg.doc_scan.max_depth, doc_extensions=cfg.doc_extensions,
-                                        max_files=cfg.doc_scan.max_files)
-        if path not in docs:
+        scan = dict(home=app.home, exclude_dirs=cfg.doc_scan.exclude_dirs, max_depth=cfg.doc_scan.max_depth,
+                    doc_extensions=cfg.doc_extensions, max_files=cfg.doc_scan.max_files)
+        if path not in taskviews.task_doc_paths(conn, task, **scan) and \
+                path not in taskviews.task_work_paths(conn, task, **scan):
             return _task_failed(NOT_TASK_DOC)
         add_pin(conn, task, folder, path, now_iso=iso_utc(time.time()))
     return _task_done(PIN_SET[True])

@@ -754,17 +754,17 @@ class TaskViewAssetsTest(unittest.TestCase):
         self.assertRegex(narrow.group(1), r"\.task-card \.doc\.dc\.dir \.tm \{ grid-row: 1; \}")
         self.assertRegex(narrow.group(1), r"\.task-card \.doc \.rl \{ display: none; \}")
         self.assertRegex(narrow.group(1), r"\.task-card \.doc \.sz \{ display: none; \}")
-        # 列の数：行が出す欄の数と合う（資料 9・コピーの列付き 10・作業用 7。中くらいで大きさ、狭いと関わりも省く）
+        # 列の数：行が出す欄の数と合う（資料 9・コピーの列付き 10・作業用 8。中くらいで大きさ、狭いと関わりも省く）
         def columns(block, selector):
             rule = re.search(r"%s(?:, [^{]*)? \{[^}]*grid-template-columns: ([^;]*);" % re.escape(selector), block)
             self.assertIsNotNone(rule, selector)
             return len(re.findall(r"minmax\([^)]*\)|[\d.]+(?:px|rem)", rule.group(1)))
         self.assertEqual([columns(css, ".task-card .doc.dc {"[:-2]), columns(css, ".task-card .doc.dc.cpy"),
-                          columns(css, ".task-card .doc.wk")], [9, 10, 7])
+                          columns(css, ".task-card .doc.wk")], [9, 10, 8])
         self.assertEqual([columns(middle.group(1), ".task-card .doc.dc"), columns(middle.group(1), ".task-card .doc.dc.cpy")],
                          [8, 9])
         self.assertEqual([columns(narrow.group(1), ".task-card .doc.dc"), columns(narrow.group(1), ".task-card .doc.dc.cpy"),
-                          columns(narrow.group(1), ".task-card .doc.wk")], [6, 6, 5])
+                          columns(narrow.group(1), ".task-card .doc.wk")], [6, 6, 6])
         # 開閉の印と、「ほか N件を出す」と「畳む」の切り替えは aria-expanded で
         self.assertRegex(css, r'\.dn\[aria-expanded="true"\]::before \{[^}]*content: "▾"')
         self.assertRegex(css, r'\.more\[aria-expanded="true"\] \.lo')

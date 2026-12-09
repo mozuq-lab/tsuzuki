@@ -8,7 +8,7 @@ from pathlib import Path
 
 from tsuzuki.taskpins import add_pin
 from tsuzuki.taskviews import (DirStat, list_tasks, open_task_choices, origin_web_base, session_tasks, task_counts,
-                              task_detail, task_doc_paths, task_lines, ticket_links)
+                              task_detail, task_doc_paths, task_lines, task_work_paths, ticket_links)
 from tests.fixtures import allow_system_tmp, make_ledger
 
 HOME = "/Users/me"
@@ -396,6 +396,49 @@ class TaskViewsTest(unittest.TestCase):
                          ("残る資料", False, None, True, 3))
         self.assertEqual((gone_in.rel_path, gone_in.missing), ("gone.md", True))
         self.assertEqual((gone_out.path, gone_out.missing, gone_out.mtime), ("/r/gone.md", True, None))
+
+    def test_pinned_work_files_move_to_their_own_bundle(self):
+        with allow_system_tmp():
+            d = self.add_task("a")
+            for rel, when in (("task.md", 1), ("api/login.http", 5), ("sql/check.sql", 4), ("sql/seed.sql", 3),
+                              ("notes.md", 2)):
+                os.makedirs(os.path.dirname(os.path.join(d, rel)), exist_ok=True)
+                Path(d, rel).write_text("x")
+                os.utime(os.path.join(d, rel), (when, when))
+            self.pin("a", d, d + "/sql/check.sql", "2026-12-01T00:00:02Z")
+            self.pin("a", d, d + "/api/login.http", "2026-12-01T00:00:01Z")
+            self.pin("a", d, d + "/gone.sql", "2026-12-01T00:00:03Z")  # 消えた作業用のファイル
+            self.pin("a", d, d + "/notes.md", "2026-12-01T00:00:04Z")  # 資料の印のまま
+            d_ = self.detail("a")
+        # 付けた順に、作業用のファイルの印の束へ動く。下の並びとフォルダーの数からは除く。段の数は印の束（消えた
+        # ファイルも）を含めた全部
+        self.assertEqual([f.rel_path for f in d_.work_pinned], ["api/login.http", "sql/check.sql", "gone.sql"])
+        self.assertEqual([f.missing for f in d_.work_pinned], [False, False, True])
+        self.assertEqual(d_.work_pinned[0].ext, ".http")
+        self.assertEqual([f.rel_path for f in d_.pinned], ["notes.md"])
+        self.assertEqual([f.rel_path for f in d_.work_files], ["sql/seed.sql"])
+        self.assertEqual(d_.work_total, 4)
+        self.assertEqual(d_.work_dirs, {"sql": DirStat(1, 3.0)})
+
+    def test_work_pins_reach_past_the_cap(self):
+        with allow_system_tmp():
+            d = self.add_task("a")
+            os.makedirs(d + "/out")
+            for i in range(320):
+                path = os.path.join(d, "out", "r%03d.json" % i)
+                Path(path).write_text("x")
+                os.utime(path, (i, i))
+            self.pin("a", d, d + "/out/r000.json", "t1")  # 一番古い（300件の外）
+            d_ = self.detail("a")
+            paths = task_work_paths(self.conn, "a", home=HOME, exclude_dirs=[])
+        self.assertEqual([f.rel_path for f in d_.work_pinned], ["out/r000.json"])
+        self.assertFalse(d_.work_pinned[0].missing)
+        self.assertEqual(len(d_.work_files), 300)
+        self.assertNotIn(d + "/out/r000.json", [f.path for f in d_.work_files])
+        self.assertEqual(d_.work_dirs["out"], DirStat(319, 319.0))
+        self.assertEqual(len(paths), 320)
+        self.assertIn(d + "/out/r000.json", paths)
+        self.assertEqual(task_work_paths(self.conn, "nope", home=HOME, exclude_dirs=[]), set())
 
     def test_dir_stats_count_nested_files(self):
         with allow_system_tmp():

@@ -1599,10 +1599,8 @@ class TaskServerTest(ServerCase):
 
     def test_task_pin_refusals(self):
         task = "2026-11-20-a"
-        sql = os.path.join(self.tasks_root, task, "check.sql")
-        write_file(sql, "select 1;")
         not_doc = {"ok": False, "needs_confirm": False, "message": server.NOT_TASK_DOC}
-        for path in ("/etc/hosts", sql, os.path.join(self.tasks_root, task, "..", task, "task.md"), ""):
+        for path in ("/etc/hosts", os.path.join(self.tasks_root, task, "..", task, "task.md"), ""):
             with self.subTest(path=path):
                 self.assertEqual(self.action("/api/task-pin", {"task": task, "path": path, "pin": True}).json(), not_doc)
         self.assertEqual(self.action("/api/task-pin", {"task": "nope", "path": self.task_md, "pin": True}).json(),
@@ -1618,6 +1616,29 @@ class TaskServerTest(ServerCase):
         with self.app.connect() as conn, conn:
             conn.execute("INSERT INTO task_pins VALUES (?, '/gone/x.md', 't')", (task,))
         off = self.action("/api/task-pin", {"task": task, "path": "/gone/x.md", "pin": False}).json()
+        self.assertTrue(off["ok"])
+        self.assertEqual(self.pins(), [])
+
+    def test_task_pin_work_files(self):
+        # 作業用のファイルにも印を付けられる。付けられるのは、カードと同じ読み方で並ぶファイルだけ
+        task = "2026-11-20-a"
+        folder = os.path.join(self.tasks_root, task)
+        sql = os.path.join(folder, "check.sql")
+        write_file(sql, "select 1;")
+        hidden = os.path.join(folder, ".secret.sql")
+        write_file(hidden, "x")
+        excluded = os.path.join(folder, "node_modules", "x.sql")
+        write_file(excluded, "x")
+        answer = self.action("/api/task-pin", {"task": task, "path": sql, "pin": True}).json()
+        self.assertEqual(answer, {"ok": True, "needs_confirm": False, "message": server.PIN_SET[True]})
+        self.assertEqual(self.pins(), [(task, "check.sql")])
+        refused = {"ok": False, "needs_confirm": False, "message": server.NOT_TASK_DOC}
+        for path in (hidden, excluded, os.path.join(folder, "..", task, "check.sql"), folder):
+            with self.subTest(path=path):
+                self.assertEqual(self.action("/api/task-pin", {"task": task, "path": path, "pin": True}).json(),
+                                 refused)
+        self.assertEqual(self.pins(), [(task, "check.sql")])
+        off = self.action("/api/task-pin", {"task": task, "path": sql, "pin": False}).json()
         self.assertTrue(off["ok"])
         self.assertEqual(self.pins(), [])
 

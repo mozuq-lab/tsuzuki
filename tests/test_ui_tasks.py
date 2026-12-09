@@ -712,6 +712,8 @@ class UiTasksTest(SafeMarkup, unittest.TestCase):
             '<input type="checkbox" class="pick" data-copy="@{t}/check-login.sql" aria-label="選ぶ：check-login.sql">'
             '<button class="at" data-action="copy" data-copy="@{t}/check-login.sql" '
             'aria-label="@ をコピー：check-login.sql" title="@ をコピー：check-login.sql">@</button>'
+            '<button class="pin" data-action="task-pin" data-path="{t}/check-login.sql" data-pin="true" '
+            'aria-pressed="false" aria-label="印を付ける：check-login.sql" title="印を付ける">☆</button>'
             '<span class="ty">SQL</span>'
             '<span class="p" data-file="check-login.sql" title="{t}/check-login.sql"><span class="fn">'
             '<span class="fb">check-login.sql</span></span>'
@@ -721,11 +723,46 @@ class UiTasksTest(SafeMarkup, unittest.TestCase):
         self.assertIn('<span class="ty"></span>', rows[2])  # 拡張子のないファイル
         # sql/ は閉じたフォルダーの行。数は 300件で切る前の数
         self.assertIn('<div class="doc wk dir" data-action="dir-toggle"><span></span><button class="at"', section)
+        self.assertIn('>@</button><span></span><button type="button" class="dn"', section)  # 印の列は空ける
         self.assertIn('class="dn" aria-expanded="false">sql/<span class="n">3件</span>', section)
         self.assertIn('<div class="dir-body" data-key="work:sql" hidden>', section)
         self.assertIn('data-copy="@&quot;%s/sql/seed users.sql&quot;"' % TASK, rows[3])
-        self.assertNotIn('class="pin"', section)  # 作業用のファイルに印は付けない
         self.assertNotIn("作業用のファイル", frag_task_card(make_detail(), resume_default="vscode"))
+
+    def test_pinned_work_files_come_first_in_their_section(self):
+        pinned = [file_item(TASK + "/api/login.http", rel_path="api/login.http", ext=".http", relation="書いた"),
+                  file_item(TASK + "/gone.sql", rel_path="gone.sql", ext=".sql", missing=True)]
+        html = frag_task_card(make_detail(work_files=self.work(), work_total=6, work_pinned=pinned,
+                                          work_dirs={"sql": DirStat(3, 1795243515.0)}), resume_default="vscode")
+        self.assertSafe(html)
+        section = html[html.index('<div class="sec">作業用のファイル 6</div>'):html.index('<div class="foot">')]
+        block = section[:section.index("check-login.sql")]
+        self.assertIn('<div class="fold">印を付けたファイル<span class="n">2</span></div>', block)
+        rows = re.findall(r'<div class="doc wk">(.*?)</div>', block)
+        self.assertEqual(len(rows), 2)
+        self.assertIn('data-pin="false" aria-pressed="true" aria-label="印を外す：api/login.http" title="印を外す">★',
+                      rows[0])
+        self.assertIn('<span class="p" data-file="api/login.http"', rows[0])
+        self.assertIn('<span class="fd">api/</span><span class="fb">login.http</span>', rows[0])  # フォルダーも出す
+        self.assertIn('<span class="ty">HTTP</span>', rows[0])
+        self.assertIn('<span class="rl">書いた</span>', rows[0])
+        # 見つからないファイルは開けず、選べず、@ も止める。印は外せる
+        self.assertIn('<span class="tag missing">見つかりません</span>', rows[1])
+        self.assertNotIn("data-file=", rows[1])
+        self.assertIn('class="pick" data-copy="@%s/gone.sql" aria-label="選ぶ：gone.sql" disabled' % TASK, rows[1])
+        self.assertRegex(rows[1], r'<button class="at"[^>]* disabled>@</button>')
+        self.assertIn('aria-label="印を外す：gone.sql"', rows[1])
+        self.assertNotRegex(rows[1], r'<button class="pin"[^>]* disabled')
+        # 印の束の後に、いつもの並び
+        self.assertLess(section.index("印を付けたファイル"), section.index("check-login.sql"))
+        # 上限の添え書きは、印の束を除いた数で出す
+        many = frag_task_card(make_detail(work_files=self.work(), work_total=312, work_pinned=pinned),
+                              resume_default="vscode")
+        self.assertIn("（ほか 306件）", many)
+        # 作業用のファイルが印の束だけでも、段を出す
+        only = frag_task_card(make_detail(work_pinned=pinned[1:], work_total=1), resume_default="vscode")
+        self.assertIn('<div class="sec">作業用のファイル 1</div>', only)
+        self.assertIn("印を付けたファイル", only)
 
     def test_work_rows_without_a_doc_open_as_files(self):
         html = frag_task_card(make_detail(work_files=self.work(), work_total=4), resume_default="vscode")

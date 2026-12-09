@@ -116,11 +116,12 @@ class TaskDetail:
     shared_total: int = 0  # 共通の資料の全部の数（shared_docs は DOC_BUNDLE_LIMIT まで）
     other_total: int = 0  # ほかの場所の資料の全部の数（other_docs は DOC_BUNDLE_LIMIT まで）
     work_files: List[TaskFileItem] = field(default_factory=list)  # 作業用のファイル（WORK_FILES_LIMIT まで）
-    work_total: int = 0  # 作業用のファイルの全部の数
+    work_total: int = 0  # 作業用のファイルの全部の数（印の束の分も。見出しの数）
     pinned: List[TaskFileItem] = field(default_factory=list)  # 印を付けた資料（付けた順。元の束からは除く）
+    work_pinned: List[TaskFileItem] = field(default_factory=list)  # 印を付けた作業用のファイル（付けた順。下の並びからは除く）
     # フォルダーごとの数と更新時刻。キーはタスクのフォルダーからの相対のフォルダー（"a"・"a/b"）
     doc_dirs: Dict[str, DirStat] = field(default_factory=dict)  # folder_files の分（印の分は除く）
-    work_dirs: Dict[str, DirStat] = field(default_factory=dict)  # 作業用のファイルの全部（300件で切る前）の分
+    work_dirs: Dict[str, DirStat] = field(default_factory=dict)  # 作業用のファイルの全部（300件で切る前。印の分は除く）の分
 
 
 # 時刻
@@ -443,10 +444,8 @@ def _doc_relations(conn: sqlite3.Connection, ids: Sequence[str]) -> Dict[str, Tu
 
 class _FolderFiles(NamedTuple):
     documents: List[TaskFileItem]  # 資料（表紙が最初、種類の順、新しい順）
-    work: List[TaskFileItem]  # 作業用のファイル（新しい順に WORK_FILES_LIMIT まで、フォルダーごと）
-    work_total: int
+    work: List[TaskFileItem]  # 作業用のファイルの全部（新しい順。カードに並べる上限で切る前）
     cut: bool  # フォルダーを読む上限で切った
-    work_dirs: Dict[str, DirStat]  # 作業用のファイルの全部の、フォルダーごとの数
 
 
 def _dir_stats(items: Sequence[TaskFileItem]) -> Dict[str, DirStat]:
@@ -485,10 +484,16 @@ def _folder_files(conn: sqlite3.Connection, task_dir: str, root: str, home: str,
         documents.append((order, item))
     documents.sort(key=lambda x: x[0])
     work.sort(key=lambda i: (-(i.mtime or 0.0), i.rel_path))
+    return _FolderFiles([item for _, item in documents], work, cut)
+
+
+def _shown_work(work: List[TaskFileItem]) -> List[TaskFileItem]:
+    """カードに並べる作業用のファイル：新しい順の work から WORK_FILES_LIMIT まで取り、直下のファイル、フォルダーの
+    名前の順に並べ直す（フォルダーの中は新しい順）。"""
     shown = work[:WORK_FILES_LIMIT]
     shown.sort(key=lambda i: (os.path.dirname(i.rel_path) != "", os.path.dirname(i.rel_path), -(i.mtime or 0.0),
                               i.rel_path))
-    return _FolderFiles([item for _, item in documents], shown, len(work), cut, _dir_stats(work))
+    return shown
 
 
 def _copied(path: str, task_dir: str) -> bool:
@@ -609,22 +614,35 @@ def _pinned_item(conn: sqlite3.Connection, path: str, task_dir: str, root: str, 
     return item
 
 
-def _take_pins(conn: sqlite3.Connection, name: str, task_dir: str, home: str,
-               docs: _TaskDocs) -> Tuple[List[TaskFileItem], _TaskDocs]:
-    """印を付けた資料（付けた順）と、それを除いた束。一覧にある資料は、その行（関わりなど）をそのまま使う。"""
+def _take_pins(conn: sqlite3.Connection, name: str, task_dir: str, home: str, docs: _TaskDocs,
+               doc_extensions: Sequence[str]) -> Tuple[List[TaskFileItem], List[TaskFileItem], _TaskDocs]:
+    """印を付けた資料と、印を付けた作業用のファイル（どちらも付けた順）と、それを除いた束。一覧にあるファイルは、
+    その行（関わりなど）をそのまま使う。一覧にないファイルは、タスクのフォルダーの中で作業用のファイルに当たる物
+    （消えたファイルも、拡張子と種類で決める）を作業用のファイルの印にし、ほかは資料の印にする。"""
     pins = task_pins(conn, name, task_dir)
     if not pins:
-        return [], docs
+        return [], [], docs
+    work = {item.path: item for item in docs.folder.work}
     listed = {item.path: item for item in docs.folder.documents + docs.shared + docs.other}
     root = os.path.dirname(task_dir)
-    pinned = [listed.get(p) or _pinned_item(conn, p, task_dir, root, home) for p in pins]
+    pinned: List[TaskFileItem] = []
+    work_pinned: List[TaskFileItem] = []
+    for p in pins:
+        if p in work:
+            work_pinned.append(work[p])
+        elif p in listed:
+            pinned.append(listed[p])
+        else:
+            item = _pinned_item(conn, p, task_dir, root, home)
+            outside = p == task_dir or not T.within(p, task_dir)
+            (pinned if outside or not is_work_file(p, item.kind, doc_extensions) else work_pinned).append(item)
     taken = set(pins)
 
     def rest(items: List[TaskFileItem]) -> List[TaskFileItem]:
         return [item for item in items if item.path not in taken]
 
-    return pinned, _TaskDocs(docs.folder._replace(documents=rest(docs.folder.documents)), rest(docs.shared),
-                             rest(docs.other))
+    folder = docs.folder._replace(documents=rest(docs.folder.documents), work=rest(docs.folder.work))
+    return pinned, work_pinned, _TaskDocs(folder, rest(docs.shared), rest(docs.other))
 
 
 def task_doc_paths(conn: sqlite3.Connection, name: str, *, home: str, exclude_dirs: Sequence[str],
@@ -639,6 +657,19 @@ def task_doc_paths(conn: sqlite3.Connection, name: str, *, home: str, exclude_di
     docs = _task_docs(conn, r, [s["id"] for s in trusted], home=home, exclude_dirs=exclude_dirs, max_depth=max_depth,
                       max_files=max_files, doc_extensions=doc_extensions)
     return {item.path for item in docs.folder.documents + docs.shared + docs.other}
+
+
+def task_work_paths(conn: sqlite3.Connection, name: str, *, home: str, exclude_dirs: Sequence[str],
+                    max_depth: int = 6, doc_extensions: Sequence[str] = tuple(DEFAULT_DOC_EXTENSIONS),
+                    max_files: int = 3000) -> Set[str]:
+    """タスクの作業用のファイルの全部の絶対パス（カードに並べる上限で切る前。読み方はカードと同じ）。
+    台帳にないタスクなら空。"""
+    r = conn.execute("SELECT * FROM tasks WHERE name = ?", (name,)).fetchone()
+    if r is None:
+        return set()
+    docs = _task_docs(conn, r, [], home=home, exclude_dirs=exclude_dirs, max_depth=max_depth, max_files=max_files,
+                      doc_extensions=doc_extensions)
+    return {item.path for item in docs.folder.work}
 
 
 def task_detail(conn: sqlite3.Connection, name: str, *, live: Dict[str, LiveSession], home: str,
@@ -677,7 +708,7 @@ def task_detail(conn: sqlite3.Connection, name: str, *, live: Dict[str, LiveSess
 
     docs = _task_docs(conn, r, [s["id"] for s in trusted], home=home, exclude_dirs=exclude_dirs, max_depth=max_depth,
                       max_files=max_files, doc_extensions=doc_extensions)
-    pinned, docs = _take_pins(conn, name, task_dir, home, docs)
+    pinned, work_pinned, docs = _take_pins(conn, name, task_dir, home, docs, doc_extensions)
     folder, shared, other = docs
     md_doc = _docs_by_path(conn, [task_md]).get(task_md)
     return TaskDetail(
@@ -689,8 +720,9 @@ def task_detail(conn: sqlite3.Connection, name: str, *, live: Dict[str, LiveSess
         branch=branch, prs=prs, folder_files=folder.documents, folder_cut=folder.cut,
         shared_docs=shared[:DOC_BUNDLE_LIMIT],
         other_docs=other[:DOC_BUNDLE_LIMIT], sessions=_sessions_list(conn, name, live),
-        repo=repo, shared_total=len(shared), other_total=len(other), work_files=folder.work,
-        work_total=folder.work_total, pinned=pinned, doc_dirs=_dir_stats(folder.documents), work_dirs=folder.work_dirs)
+        repo=repo, shared_total=len(shared), other_total=len(other), work_files=_shown_work(folder.work),
+        work_total=len(folder.work) + len(work_pinned), pinned=pinned, work_pinned=work_pinned, doc_dirs=_dir_stats(folder.documents),
+        work_dirs=_dir_stats(folder.work))
 
 
 # tsuzuki task list（台帳を使わない）

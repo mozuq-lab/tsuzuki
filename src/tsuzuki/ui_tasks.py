@@ -456,12 +456,11 @@ def _dir_row(path: str, rel: str, name: str, stat: DirStat, section: str) -> str
     ref = at_reference(path)
     label = "@ をコピー：%s/" % rel
     at = _button("@", "at", ("data-action", "copy"), ("data-copy", ref), ("aria-label", label), ("title", label))
-    pin_slot = "<span></span>" if section == "doc" else ""
     cls = "doc dc dir" if section == "doc" else "doc wk dir"
-    return ('<div class="%s" data-action="dir-toggle"><span></span>%s%s<button type="button" class="dn" '
+    return ('<div class="%s" data-action="dir-toggle"><span></span>%s<span></span><button type="button" class="dn" '
             'aria-expanded="false">%s/<span class="n">%s件</span></button><span class="rl"></span>'
             '<span class="tm">%s</span><span class="sz"></span></div>' % (
-                cls, at, pin_slot, _e(name), _n(stat.count), _e(_mtime(stat.newest))))
+                cls, at, _e(name), _n(stat.count), _e(_mtime(stat.newest))))
 
 
 def _file_name(text: str, tags: str = "") -> str:
@@ -484,10 +483,7 @@ def _doc_row(item: TaskFileItem, name: str, home: Optional[str], *, label: Optio
                                    ("aria-label", "選ぶ：" + label)), off)
     at = _button("@", "at", ("data-action", "copy"), ("data-copy", ref), ("aria-label", "@ をコピー：" + label),
                  ("title", "@ をコピー：" + label), disabled=item.missing)
-    verb = "印を外す" if pinned else "印を付ける"
-    pin = _button("★" if pinned else "☆", "pin", ("data-action", "task-pin"), ("data-path", item.path),
-                  ("data-pin", "false" if pinned else "true"), ("aria-pressed", "true" if pinned else "false"),
-                  ("aria-label", "%s：%s" % (verb, label)), ("title", verb))
+    pin = _pin_button(item.path, label, pinned)
     states = (["見つかりません"] if item.missing else []) + (["コピー済み"] if copy_to_task and item.copied else [])
     tags = "".join('<span class="tag %s">%s</span>' % ("missing" if state == "見つかりません" else "copied", state)
                    for state in states)
@@ -506,6 +502,14 @@ def _doc_row(item: TaskFileItem, name: str, home: Optional[str], *, label: Optio
         " cpy" if copy_col else "", pick, at, pin, _e(item.kind_label), title, _file_meta(item), tail)
 
 
+def _pin_button(path: str, label: str, pinned: bool) -> str:
+    """行の印のボタン（☆ / ★）。押すと印を付ける・外す（見つからないファイルでも外せる）。"""
+    verb = "印を外す" if pinned else "印を付ける"
+    return _button("★" if pinned else "☆", "pin", ("data-action", "task-pin"), ("data-path", path),
+                   ("data-pin", "false" if pinned else "true"), ("aria-pressed", "true" if pinned else "false"),
+                   ("aria-label", "%s：%s" % (verb, label)), ("title", verb))
+
+
 def _file_meta(item: TaskFileItem) -> str:
     """行の右の3つの列：関わり・更新日時・大きさ（ないものは空の列）。"""
     return '<span class="rl">%s</span><span class="tm">%s</span><span class="sz">%s</span>' % (
@@ -513,33 +517,44 @@ def _file_meta(item: TaskFileItem) -> str:
 
 
 def _work_files(d: TaskDetail, home: Optional[str]) -> str:
-    """作業用のファイルの段：直下のファイル（新しい順）の後に、フォルダーの行（名前順、中は閉じた箱）。ないとき、
-    フォルダーを読む上限で切ってもいないときは出さない。"""
-    if not d.work_files and not d.folder_cut:
+    """作業用のファイルの段：印を付けたファイル（付けた順）、直下のファイル（新しい順）、フォルダーの行（名前順、
+    中は閉じた箱）。ないとき、フォルダーを読む上限で切ってもいないときは出さない。"""
+    if not d.work_files and not d.work_pinned and not d.folder_cut:
         return ""
     out = ['<div class="sec">作業用のファイル %s</div>' % _n(d.work_total)]
+    if d.work_pinned:
+        out.append(_fold("印を付けたファイル", len(d.work_pinned)))
+        out += [_work_row(item, home, pinned=True, label=item.rel_path) for item in d.work_pinned]
     out += _tree(d, d.work_files, d.work_dirs, "work", lambda item: _work_row(item, home))
-    if d.work_total > len(d.work_files):
+    rest = d.work_total - len(d.work_pinned)  # 印の束を除いた、並びの全部の数
+    if rest > len(d.work_files):
         out.append('<div class="listnote">新しい順に%s件まで並べています（ほか %s件）</div>'
-                   % (_n(WORK_FILES_LIMIT), _n(d.work_total - len(d.work_files))))
+                   % (_n(WORK_FILES_LIMIT), _n(rest - len(d.work_files))))
     if d.folder_cut:
         out.append('<div class="listnote">フォルダーのファイルが多いため、すべては並べていません</div>')
     return "".join(out)
 
 
-def _work_row(item: TaskFileItem, home: Optional[str]) -> str:
-    """作業用のファイルの行：選ぶ欄・@・拡張子・名前（台帳の資料なら押すと開く）・関わり・更新日時・大きさ。"""
+def _work_row(item: TaskFileItem, home: Optional[str], *, pinned: bool = False, label: Optional[str] = None) -> str:
+    """作業用のファイルの行：選ぶ欄・@・印（☆ / ★）・拡張子・名前（押すと開く）・関わり・更新日時・大きさ。
+    label があれば名前の列にそれ（フォルダーの部分つき。印の束はフォルダーの木の外に並ぶため）を出す。
+    見つからないファイルは、選ぶ欄と @ を止め、開けなくする（印は外せる）。"""
     ref = at_reference(item.path)
-    name = os.path.basename(item.path)
-    pick = "<input%s>" % _attrs(("type", "checkbox"), ("class", "pick"), ("data-copy", ref), ("aria-label", "選ぶ：" + name))
+    name = label or os.path.basename(item.path)
+    off = " disabled" if item.missing else ""
+    pick = "<input%s%s>" % (_attrs(("type", "checkbox"), ("class", "pick"), ("data-copy", ref),
+                                   ("aria-label", "選ぶ：" + name)), off)
     at = _button("@", "at", ("data-action", "copy"), ("data-copy", ref), ("aria-label", "@ をコピー：" + name),
-                 ("title", "@ をコピー：" + name))
+                 ("title", "@ をコピー：" + name), disabled=item.missing)
     # 台帳の資料は資料として開き、ほかはタスクのフォルダーからの相対パスで、タスクのタブに開く
-    pairs = [("class", "p")] + ([("data-doc", item.doc_id)] if item.doc_id is not None
-                                else [("data-file", item.rel_path)])  # type: List[Attr]
+    pairs = [("class", "p")]  # type: List[Attr]
+    if not item.missing:
+        pairs += [("data-doc", item.doc_id)] if item.doc_id is not None else [("data-file", item.rel_path)]
     pairs.append(("title", _tilde(item.path, home) if home else item.path))
-    return '<div class="doc wk">%s%s<span class="ty">%s</span><span%s>%s</span>%s</div>' % (
-        pick, at, _e(item.ext.lstrip(".").upper()), _attrs(*pairs), _file_name(name), _file_meta(item))
+    tags = '<span class="tag missing">見つかりません</span>' if item.missing else ""
+    return '<div class="doc wk">%s%s%s<span class="ty">%s</span><span%s>%s</span>%s</div>' % (
+        pick, at, _pin_button(item.path, name, pinned), _e(item.ext.lstrip(".").upper()), _attrs(*pairs),
+        _file_name(name, tags), _file_meta(item))
 
 
 def frag_task_file(task: str, rel: str, path: str, content: FileText, *, home: Optional[str] = None) -> str:
