@@ -784,6 +784,8 @@ class UiTasksTest(SafeMarkup, unittest.TestCase):
                          [("vscode", "2026-11-20-a", "sql/a b.sql"), ("finder", "2026-11-20-a", "sql/a b.sql")])
         self.assertEqual([b[1]["class"] for b in buttons], ["btn pri", "btn"])
         self.assertIn('@"%s/sql/a b.sql"' % TASK, m.values("data-copy"))
+        self.assertEqual(len(m.tags_with("data-action", "find")), 1)  # 中を探す
+        self.assertIn('<button class="btn" data-action="find">探す</button></div>', html)
         self.assertIn("SQL ・ 1KB ・ %s 更新" % fmt_local(iso_utc(1795243515.0)), html)
         self.assertNotIn("<iframe", html)
         self.assertNotIn('data-how="browser"', html)

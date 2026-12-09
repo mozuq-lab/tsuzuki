@@ -23,6 +23,7 @@ const DAY_CHOICES = ["7", "30", "90", "all"];
 const DEFAULT_DAYS = "30";
 const ROLES = ["user", "assistant"];
 const SEARCH_DELAY_MS = 250;
+const FIND_LIMIT = 1000; // 右のカラムの中を探す欄で、印を付ける一致の数の上限（重さを抑える）
 const POLL_MS = 5000;
 const TOAST_MS = 4000;
 // タスクに書く操作は、台帳の更新の間はその終わりを待つ（初めての更新で1分ほど）。答えがこれより遅ければ知らせる
@@ -285,6 +286,11 @@ const ui = {
   back: byId("back"),
   forward: byId("forward"),
   tabs: byId("tabs"),
+  find: byId("find"),
+  findQ: byId("find-q"),
+  findCount: byId("find-count"),
+  findPrev: byId("find-prev"),
+  findNext: byId("find-next"),
 };
 
 // 各ペインに入っている断片。url が同じなら取り直さない（取りに行っている途中なら、その結果を待つ）
@@ -312,6 +318,12 @@ let pendingStop = ""; // 一致したターンの周りを出し直したあと�
 let scrollToStop = false; // 出し直したあと、止まる所を画面の真ん中へ送るか（会話の中を探したときと、移ったとき）
 let convTimer = 0;
 let convSearchUrl = ""; // 会話の中を探した結果の断片の URL（その入れ替えのときだけ、打っていた途中の欄を戻す）
+let findHits = []; // 中を探す欄の一致ごとの <mark class="find"> の並び（太字などをまたぐと1つの一致が複数の mark）
+let findIndex = -1; // 今の一致（まだ選んでいなければ -1）
+let findWord = ""; // 印を付けた語
+let findCut = false; // FIND_LIMIT で止めた
+let findTimer = 0;
+let findComposing = false; // 中を探す欄で、日本語を変換している途中
 let convComposing = false; // 会話の中の検索の欄で、日本語を変換している途中
 let revealedKey = ""; // 一覧で最後に見える所へ動かした選択
 const expanded = new Set(); // 子の一覧を開いている親のセッション
@@ -634,6 +646,8 @@ function load(name, url, force, merge) {
       const shift = name === "now" && keep !== null && keep > nowHeight ? ui.now.offsetHeight - nowHeight : 0;
       if (keep !== null) box.scrollTop = keep + shift;
       afterSwap[name](Boolean(force));
+      // 中を探す欄が開いていれば、入れ替えた中身を探し直す（取り直しなら今の一致の番号とスクロールを保つ）
+      if (name === "detail" && !ui.find.hidden) runFind(Boolean(force));
       return true;
     } catch (error) {
       if (error.name !== "AbortError" && pane.abort === abort) failPane(name, "サーバーにつながりません");
@@ -1169,6 +1183,7 @@ const ACTIONS = {
   "docs": (button) => go({ v: "docs", p: button.dataset.place || "", k: "", d: "", q: "", s: "", c: "", t: "", i: "" },
     true),
   "fold": () => toggleColumn("list"),
+  "find": () => openFind(),
   "read-more": (button) => readMore(button),
   // タスク
   "task-stage": (button) => writeTask("/api/task-stage", button, { stage: button.dataset.stage }),
@@ -1461,7 +1476,7 @@ function conversationStops(conv) {
     const parts = Array.from(conv.querySelectorAll('[data-turn="' + turn + '"]'));
     if (!parts.length) continue;
     const found = [];
-    for (const part of parts) found.push(...part.querySelectorAll("mark"));
+    for (const part of parts) found.push(...part.querySelectorAll("mark:not(.find)"));
     if (found.length) stops.push(...found);
     else stops.push(parts[0]);
   }
@@ -1558,6 +1573,7 @@ async function readMore(button) {
   setupMermaid(); // 読み足した発言の図
   markWideCode();
   refreshMarks();
+  if (!ui.find.hidden) runFind(true); // ヘッドレスの会話を読み足したら、数え直す（今の一致とスクロールは保つ）
 }
 
 // 横にはみ出すコードに印（hscroll）を付ける。macOS の重ねて描くスクロールバーは場所を取らず、
@@ -1610,7 +1626,7 @@ function setupDetail(refreshed) {
   const conv = ui.detail.querySelector(".conv");
   syncFoldButton();
   if (!conv) {
-    const docMark = refreshed ? null : ui.detail.querySelector(".doc-view .md mark"); // 資料の最初の印へ送る
+    const docMark = refreshed ? null : ui.detail.querySelector(".doc-view .md mark:not(.find)"); // 資料の最初の印へ送る
     if (docMark) {
       openAround(docMark);
       docMark.scrollIntoView({ block: "center" });
@@ -2549,6 +2565,252 @@ function fillSelect(select, rows, attribute, value) {
   select.title = chosen ? chosen.title : "";
 }
 
+// 右のカラムの中を探す欄。描いてある文字だけを、この画面の中で探す（語はサーバーに送らない）。
+// 印は、テキストのノードを分けて <mark class="find"> で包む（語を HTML にしない）。台帳の会話は「この会話を探す」の欄
+// （読み込んでいない所まで探せる）を使う
+
+// ⌘F：台帳の会話なら「この会話を探す」へ、ほかで右のカラムに何か出ていれば、この欄を出す。欄にいるときと、
+// 右のカラムが空のときは取らない（ブラウザの検索に任せる）
+function onFindKey(event) {
+  if (document.activeElement === ui.findQ) return;
+  const conv = ui.detail.querySelector(".conv-q");
+  if (conv) {
+    event.preventDefault();
+    conv.focus();
+    conv.select();
+    return;
+  }
+  if (!ui.detail.textContent.trim()) return;
+  event.preventDefault();
+  openFind();
+}
+
+function openFind() {
+  const conv = ui.detail.querySelector(".conv-q");
+  if (conv) {
+    conv.focus();
+    return;
+  }
+  const reopened = ui.find.hidden;
+  ui.find.hidden = false;
+  ui.findQ.focus();
+  ui.findQ.select();
+  if (reopened && ui.findQ.value.trim()) runFind(false); // 閉じる前の語で、印を付け直す
+}
+
+function closeFind() {
+  clearTimeout(findTimer);
+  clearFindMarks();
+  findWord = "";
+  ui.find.hidden = true;
+  ui.findCount.textContent = "";
+  if (document.activeElement === ui.findQ) ui.findQ.blur();
+}
+
+// 打つのが止まって少したったら探す（日本語の変換中は、確定してから）
+function scheduleFind() {
+  clearTimeout(findTimer);
+  findTimer = setTimeout(() => {
+    if (!findComposing) findTyped();
+  }, SEARCH_DELAY_MS);
+}
+
+// 打った語で探し、見えている所から下の最初の一致へ送る
+function findTyped() {
+  clearTimeout(findTimer);
+  runFind(false);
+  if (findHits.length) showFindHit(firstVisibleHit(), true);
+}
+
+// 右のカラムの上の端から下で、最初の一致（なければ最初の一致）。閉じた折りたたみの中の一致は、その折りたたみの位置で比べる
+function firstVisibleHit() {
+  const top = ui.detail.getBoundingClientRect().top;
+  const index = findHits.findIndex((marks) => {
+    const shown = marks[0].closest("details:not([open])") || marks[0];
+    return shown.getBoundingClientRect().bottom > top;
+  });
+  return index < 0 ? 0 : index;
+}
+
+// 今の語で探し直す。keep（取り直しの入れ替えや読み足し）なら、今の一致の番号を保ち、スクロールしない。
+// そうでなければ、今の一致は決めない（Enter で、見えている所から下の一致へ移る）
+function runFind(keep) {
+  clearTimeout(findTimer);
+  const old = findIndex;
+  const top = ui.detail.scrollTop;
+  clearFindMarks();
+  if (ui.detail.querySelector(".conv-q")) {
+    closeFind(); // 台帳の会話は「この会話を探す」を使う（語は欄に残す）
+    return;
+  }
+  findWord = ui.findQ.value.trim();
+  findCut = false;
+  if (findWord) {
+    const found = findText(ui.detail);
+    let ranges = findRanges(found.text, findWord, FIND_LIMIT + 1);
+    findCut = ranges.length > FIND_LIMIT;
+    if (findCut) ranges = ranges.slice(0, FIND_LIMIT);
+    findHits = markFindRanges(found, ranges);
+  }
+  // 印で包むと、ブラウザが見ている所を保とうとしてスクロールを動かすことがある。探し直しではスクロールを動かさない
+  ui.detail.scrollTop = top;
+  const index = keep ? keptIndex(old, findHits.length) : -1;
+  if (index >= 0) showFindHit(index, false);
+  else showFindCount();
+}
+
+// 前（-1）か次（1）の一致へ。端では反対の端へ回る。まだ今の一致がなければ、見えている所から下の最初の一致
+function stepFind(step) {
+  if (!findHits.length) return;
+  if (findIndex < 0) {
+    showFindHit(firstVisibleHit(), true);
+    return;
+  }
+  showFindHit((findIndex + step + findHits.length) % findHits.length, true);
+}
+
+// 今の一致を決めて、その印を目立たせる。閉じた折りたたみの中なら開く。scroll なら右のカラムの中央へ送る
+function showFindHit(index, scroll) {
+  for (const mark of findHits[findIndex] || []) mark.classList.remove("cur");
+  findIndex = index;
+  const marks = findHits[index] || [];
+  for (const mark of marks) mark.classList.add("cur");
+  if (marks.length) {
+    openAround(marks[0]);
+    if (scroll) marks[0].scrollIntoView({ block: "center" });
+  }
+  showFindCount();
+}
+
+// 「k/N」（今の一致がなければ「N件」）。上限で止めたら「1,000+」
+function showFindCount() {
+  const total = findHits.length;
+  const all = findCut ? FIND_LIMIT.toLocaleString("en-US") + "+" : String(total);
+  let text = "";
+  if (findWord) text = !total ? "0件" : findIndex >= 0 ? findIndex + 1 + "/" + all : all + "件";
+  ui.findCount.textContent = text;
+  ui.findPrev.disabled = !total;
+  ui.findNext.disabled = !total;
+}
+
+// 印を外して、テキストのノードを元に戻す
+function clearFindMarks() {
+  const parents = new Set();
+  for (const mark of ui.detail.querySelectorAll("mark.find")) {
+    const parent = mark.parentNode;
+    while (mark.firstChild) parent.insertBefore(mark.firstChild, mark);
+    mark.remove();
+    parents.add(parent);
+  }
+  for (const parent of parents) parent.normalize();
+  findHits = [];
+  findIndex = -1;
+}
+
+// 探す文字：root の中の見えているテキストのノードをつないだ文字と、ノードごとの位置。ボタン・入力欄・枠（iframe）・
+// hidden・display: none・図の元のコード（描けなかった図のほか）の中は除く（閉じた折りたたみの中は残す）。行の中の飾り（太字・コード・リンク）はまたいで
+// つなぎ、ブロック（段落・表の升など）の境と <br> には改行を入れる（語は改行を含まないので、境をまたいで一致しない）
+function findText(root) {
+  const skip = "iframe, button, input, select, textarea, script, style, [hidden]";
+  const displays = new Map();
+  const display = (el) => {
+    if (!displays.has(el)) displays.set(el, getComputedStyle(el).display);
+    return displays.get(el);
+  };
+  const blockOf = (el) => {
+    let current = el;
+    while (current && current !== root && display(current).startsWith("inline")) current = current.parentElement;
+    return current || root;
+  };
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      if (node.nodeType === Node.TEXT_NODE) return NodeFilter.FILTER_ACCEPT;
+      if (node.matches(skip) || display(node) === "none") return NodeFilter.FILTER_REJECT;
+      if (node.matches(".mermaid-src") && !node.parentElement.querySelector(".mermaid-error")) {
+        return NodeFilter.FILTER_REJECT; // 図の元のコード（描いている途中も、描けた後も）。描けなかった図だけ探す
+      }
+      return node.tagName === "BR" ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+    },
+  });
+  let text = "";
+  let lastBlock = null;
+  const nodes = [];
+  const spans = [];
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (node.nodeType !== Node.TEXT_NODE) {
+      text += "\n";
+      lastBlock = null;
+      continue;
+    }
+    const block = blockOf(node.parentElement);
+    if (lastBlock !== null && block !== lastBlock) text += "\n";
+    lastBlock = block;
+    nodes.push(node);
+    spans.push([text.length, text.length + node.data.length]);
+    text += node.data;
+  }
+  return { text: text, nodes: nodes, spans: spans };
+}
+
+// text の中の query（前後の空白は捨て、中の空白はそのまま、1つの文字列として）の位置。大文字小文字は区別しない。
+// 重ならずに左から、limit 件まで
+function findRanges(text, query, limit) {
+  const word = query.trim();
+  if (!word) return [];
+  const pattern = new RegExp(word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "giu");
+  const ranges = [];
+  let found = pattern.exec(text);
+  while (found !== null && ranges.length < limit) {
+    ranges.push([found.index, found.index + found[0].length]);
+    found = pattern.exec(text);
+  }
+  return ranges;
+}
+
+// 一致（つないだ文字の中の [start, end]）を、テキストのノード（spans の [start, end]）ごとの部分
+// [ノードの番号, ノードの中の始め, 終わり] に分ける
+function splitRanges(ranges, spans) {
+  const out = [];
+  let first = 0;
+  for (const [start, end] of ranges) {
+    while (first < spans.length && spans[first][1] <= start) first += 1;
+    const parts = [];
+    for (let i = first; i < spans.length && spans[i][0] < end; i += 1) {
+      const from = Math.max(start, spans[i][0]);
+      const to = Math.min(end, spans[i][1]);
+      if (to > from) parts.push([i, from - spans[i][0], to - spans[i][0]]);
+    }
+    out.push(parts);
+  }
+  return out;
+}
+
+// 一致を <mark class="find"> で包む。後ろの一致から包む（ノードを切っても、前の位置は変わらない）
+function markFindRanges(found, ranges) {
+  const parts = splitRanges(ranges, found.spans);
+  const hits = parts.map(() => []);
+  for (let h = parts.length - 1; h >= 0; h -= 1) {
+    for (let p = parts[h].length - 1; p >= 0; p -= 1) {
+      const [index, from, to] = parts[h][p];
+      const node = found.nodes[index];
+      if (to < node.data.length) node.splitText(to);
+      const middle = from > 0 ? node.splitText(from) : node;
+      const mark = document.createElement("mark");
+      mark.className = "find";
+      middle.parentNode.insertBefore(mark, middle);
+      mark.appendChild(middle);
+      hits[h].unshift(mark);
+    }
+  }
+  return hits;
+}
+
+// 取り直しの後の今の一致の番号：前の番号（数が減っていれば最後）。一致がない・前に選んでいなければ -1
+function keptIndex(old, count) {
+  if (!count || old < 0) return -1;
+  return Math.min(old, count - 1);
+}
+
 function placeListOptions() {
   const home = narrowWindow.matches || layout.hideLeft ? ui.optsSlot : ui.paneLeft;
   if (ui.listOpts.parentNode !== home) home.append(ui.listOpts);
@@ -2568,6 +2830,28 @@ function onKey(event) {
   }
   if (event.key === "Escape" && !ui.toast.hidden && (active === document.body || ui.toast.contains(active))) {
     hideToast();
+    return;
+  }
+  if (event.key === "f" && event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+    onFindKey(event);
+    return;
+  }
+  if (active === ui.findQ) {
+    // 中を探す欄：Enter で次、Shift+Enter で前（語を打ち替えたばかりなら、まず探す）。Esc は、文字があれば消し、
+    // なければ欄を閉じる
+    if (event.key === "Enter") {
+      event.preventDefault();
+      if (ui.findQ.value.trim() !== findWord) findTyped();
+      else stepFind(event.shiftKey ? -1 : 1);
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      if (ui.findQ.value) {
+        ui.findQ.value = "";
+        runFind(false);
+      } else {
+        closeFind();
+      }
+    }
     return;
   }
   if (active === ui.q) {
@@ -2766,6 +3050,20 @@ ui.role.addEventListener("change", () => refine({ role: ui.role.value }));
 ui.order.addEventListener("change", () => refine({ order: ui.order.value }));
 byId("reindex").addEventListener("click", reindex);
 byId("theme").addEventListener("click", cycleTheme);
+ui.findQ.addEventListener("input", (event) => {
+  if (!event.isComposing) scheduleFind(); // 日本語の変換中は、確定してから
+});
+ui.findQ.addEventListener("compositionstart", () => {
+  clearTimeout(findTimer);
+  findComposing = true;
+});
+ui.findQ.addEventListener("compositionend", () => {
+  findComposing = false;
+  scheduleFind();
+});
+ui.findPrev.addEventListener("click", () => stepFind(-1));
+ui.findNext.addEventListener("click", () => stepFind(1));
+byId("find-close").addEventListener("click", closeFind);
 byId("toggle-left").addEventListener("click", () => toggleColumn("left"));
 byId("toggle-list").addEventListener("click", () => toggleColumn("list"));
 ui.panes.addEventListener("pointerdown", onColumnPointerDown);

@@ -268,6 +268,12 @@ class UiRenderTest(SafeMarkup, Ledger):
         self.assertNotIn("&amp;amp;", frag_doc(d, terms=["amp"]))  # 文字参照の名前そのものには当てない
         self.assertNotIn("<mark>amp</mark>", frag_doc(d, terms=["amp"]))
 
+    def test_frag_doc_has_a_find_button(self):
+        # 資料の見出しの「探す」で、右のカラムの中を探す欄を出す（⌘F を知らなくても使える）
+        html = frag_doc(doc_detail())
+        head = html[html.index('<div class="btns">'):html.index('<div class="meta">')]
+        self.assertTrue(head.endswith('<button class="btn" data-action="find">探す</button></div></div>'))
+
     def test_frag_doc_copies_the_at_reference(self):
         # 資料のタブ（どの画面でも同じ断片）の見出しから、Claude に渡す @ の形をコピーできる
         html = frag_doc(doc_detail())

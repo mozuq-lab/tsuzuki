@@ -453,6 +453,7 @@ def frag_doc(d: DocumentDetail, *, terms: Sequence[str] = ()) -> str:
                               ("data-doc", item.id), ("data-how", how)) for how, label in hows)
     # Claude に渡す @ の形（タスクのカードの行の @ と同じ）。資料のタブで読みながらコピーする
     buttons += _button("@ をコピー", "btn", ("data-action", "copy"), ("data-copy", at_reference(item.path)))
+    buttons += _button("探す", "btn", ("data-action", "find"))  # 右のカラムの中を探す欄（⌘F と同じ）
     when = _mtime(item.mtime)
     meta = _join([_e(_kind(item.kind)), _e(_size(item.size)), _e(when + " 更新") if when else ""])
     location = _doc_location(item)

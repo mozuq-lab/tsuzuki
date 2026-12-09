@@ -15,6 +15,8 @@
   --selected-bg: #e7effc;
   --mark-bg: rgba(255, 196, 0, .38);
   --mark-current: rgba(255, 150, 0, .62);
+  --find-bg: rgba(52, 199, 89, .28); /* 右のカラムの中を探す欄の印（上の検索の黄色と分ける） */
+  --find-current: rgba(52, 199, 89, .7);
   --live-bg: #dcf3e1;
   --live-text: #1a6e34;
   --gone-bg: #fbe4e2;
@@ -49,6 +51,8 @@
   --selected-bg: #263449;
   --mark-bg: rgba(255, 196, 0, .30);
   --mark-current: rgba(255, 150, 0, .55);
+  --find-bg: rgba(48, 209, 88, .3);
+  --find-current: rgba(48, 209, 88, .65);
   --live-bg: #1f3b27;
   --live-text: #8fd6a2;
   --gone-bg: #44262a;
@@ -78,6 +82,8 @@
     --selected-bg: #263449;
     --mark-bg: rgba(255, 196, 0, .30);
     --mark-current: rgba(255, 150, 0, .55);
+    --find-bg: rgba(48, 209, 88, .3);
+    --find-current: rgba(48, 209, 88, .65);
     --live-bg: #1f3b27;
     --live-text: #8fd6a2;
     --gone-bg: #44262a;
@@ -512,6 +518,9 @@ body.docs #now, body.searching #now { display: none; }
 
 mark { background: var(--mark-bg); color: inherit; border-radius: 3px; padding: 0 .1rem; }
 mark.cur { background: var(--mark-current); box-shadow: 0 0 0 1px var(--accent); }
+/* 右のカラムの中を探す欄の印。1つの一致が太字などをまたぐと、いくつかの mark に分かれる（今の一致はその全部） */
+mark.find { background: var(--find-bg); padding: 0; border-radius: 2px; }
+mark.find.cur { background: var(--find-current); box-shadow: 0 0 0 1px var(--find-current); }
 
 /* 右：状況カード */
 
@@ -982,6 +991,44 @@ mark.cur { background: var(--mark-current); box-shadow: 0 0 0 1px var(--accent);
 }
 .conv-q::placeholder { color: var(--text-tertiary); }
 .conv-q:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+
+/* 右のカラムの中を探す欄（タブの帯の下。詳細をスクロールしても動かない） */
+#find {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: .4rem;
+  padding: .3rem .9rem;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-secondary);
+}
+#find[hidden] { display: none; }
+#find-q {
+  flex: 0 1 18rem;
+  min-width: 6rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: .2rem .6rem;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: calc(12px * var(--text-scale));
+}
+#find-q::placeholder { color: var(--text-tertiary); }
+#find-q:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.find-count { min-width: 4.5em; font-size: calc(11px * var(--text-scale)); color: var(--text-secondary); font-variant-numeric: tabular-nums; white-space: nowrap; }
+#find button {
+  flex: none;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0 .45rem;
+  background: var(--bg-primary);
+  font-size: calc(11px * var(--text-scale));
+  line-height: 1.6;
+  cursor: pointer;
+}
+#find button:hover:not(:disabled) { border-color: var(--accent); }
+#find button:disabled { opacity: .45; cursor: default; }
 .back {
   display: block;
   border: 0;

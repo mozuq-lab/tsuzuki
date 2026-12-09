@@ -72,6 +72,13 @@
 <section id="pane-list" aria-label="一覧"><div id="now" aria-label="動いている会話" hidden></div><div id="list"></div></section>
 <div id="pane-right">
 <nav id="tabs" role="tablist" aria-label="タブ" hidden></nav>
+<div id="find" class="find" role="search" hidden>
+<input id="find-q" type="search" placeholder="この中を探す" aria-label="この中を探す" autocomplete="off" spellcheck="false">
+<span id="find-count" class="find-count" aria-live="polite"></span>
+<button id="find-prev" type="button" aria-label="前の一致" title="前の一致（Shift+Enter）">▲</button>
+<button id="find-next" type="button" aria-label="次の一致" title="次の一致（Enter）">▼</button>
+<button id="find-close" type="button" aria-label="探すのをやめる" title="探すのをやめる（Esc）">×</button>
+</div>
 <section id="pane-detail" aria-label="詳細"></section>
 </div>
 <div class="col-handle" data-col="left" aria-hidden="true"></div>

@@ -27,7 +27,7 @@ ACTIONS = {"resume", "copy", "conversation", "card", "hit", "children", "orphans
            "fold", "read-more", "task-stage", "task-waiting", "task-settings", "copy-picked", "task-unlink", "task-conversation",
            "new-task", "task-open", "task-link", "task-trash", "task-copy-doc", "form-cancel", "ticket-url-edit",
            "tasks-root-edit", "tasks-readme", "task-prep", "open-task", "dir-toggle", "bundle-more", "task-pin",
-           "now-focus", "now-seen", "open-task-file"}
+           "now-focus", "now-seen", "open-task-file", "find"}
 # URL の # に残す状態の鍵（qdays・role・order は検索の期間・発言者・並び順。task と status はタスクの選択と状況）
 HASH_KEYS = ["v", "p", "s", "q", "i", "t", "c", "d", "k", "days", "h", "qdays", "role", "order", "task", "status",
              "cq", "f"]
@@ -244,7 +244,7 @@ class UiAssetsTest(unittest.TestCase):
         js = _asset("app.js")
         stops = _function(js, "conversationStops")
         self.assertIn("hitTurns", stops)
-        self.assertIn('querySelectorAll("mark")', stops)
+        self.assertIn('querySelectorAll("mark:not(.find)")', stops)
         move = _function(js, "moveInConversation")
         self.assertIn("pendingStop", move)
         self.assertIn("go({ t: String(", move)
@@ -525,7 +525,7 @@ class TaskViewAssetsTest(unittest.TestCase):
         self.assertIn('"/frag/doc/" + st.d +', detail)
         # 資料の断片の後で、最初の印へ送る（印がなければ送らない）
         setup = _function(js, "setupDetail")
-        self.assertIn('ui.detail.querySelector(".doc-view .md mark")', setup)
+        self.assertIn('ui.detail.querySelector(".doc-view .md mark:not(.find)")', setup)
         self.assertIn('scrollIntoView({ block: "center" })', setup)
 
     def test_task_writes_send_the_card_stamp_and_reload(self):
@@ -1158,7 +1158,7 @@ class NowAssetsTest(unittest.TestCase):
         self.assertIn("if (force && (text === pane.html || (merge && merge(pane.html, text)))) return true;", js)
         # 取り直しの入れ替えでは、検索の印へ送らない
         self.assertIn("setupDetail(refreshed);", js)
-        self.assertIn('const docMark = refreshed ? null : ui.detail.querySelector(".doc-view .md mark");',
+        self.assertIn('const docMark = refreshed ? null : ui.detail.querySelector(".doc-view .md mark:not(.find)");',
                       _function(js, "setupDetail"))
 
 
@@ -1379,6 +1379,107 @@ class ColumnsAssetsTest(unittest.TestCase):
         out = subprocess.run([shutil.which("node"), "-e", script], capture_output=True, text=True, timeout=30)
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertEqual(json.loads(out.stdout), [250, 370])
+
+
+class FindAssetsTest(unittest.TestCase):
+    """右のカラムの中を探す欄。"""
+
+    def node(self, names, body):
+        js = _asset("app.js")
+        consts = re.search(r"\n(const FIND_LIMIT = [^;]*;)", js).group(1) + "\n"
+        funcs = "".join("function %s(%s) {\n%s\n}\n" % (name, args, _function(js, name)) for name, args in names)
+        out = subprocess.run([shutil.which("node"), "-e", consts + funcs + body], capture_output=True, text=True,
+                             timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return json.loads(out.stdout)
+
+    @unittest.skipIf(shutil.which("node") is None, "node がありません")
+    def test_find_ranges(self):
+        got = self.node([("findRanges", "text, query, limit")], (
+            "process.stdout.write(JSON.stringify(["
+            "findRanges('Login ログイン login', 'LOGIN', 10),"
+            "findRanges('a.b a+b', 'a+b', 10),"  # 正規表現の記号もそのまま
+            "findRanges('aaaa', 'aa', 10),"  # 重ならない
+            "findRanges('x y  x y', ' x y ', 10),"  # 前後の空白は捨て、中の空白は残す
+            "findRanges('abc', '   ', 10),"
+            "findRanges('ab ab ab', 'ab', 2),"
+            "findRanges('(a)[b]\\\\c', ')[b]\\\\', 10),"
+            "]));"))
+        self.assertEqual(got, [[[0, 5], [11, 16]], [[4, 7]], [[0, 2], [2, 4]], [[0, 3], [5, 8]], [], [[0, 2], [3, 5]],
+                               [[2, 7]]])
+
+    @unittest.skipIf(shutil.which("node") is None, "node がありません")
+    def test_find_splits_across_inline_nodes(self):
+        got = self.node([("splitRanges", "ranges, spans")], (
+            "process.stdout.write(JSON.stringify(splitRanges([[2, 7], [8, 9]], [[0, 4], [4, 6], [6, 10]])));"))
+        self.assertEqual(got, [[[0, 2, 4], [1, 0, 2], [2, 0, 1]], [[2, 2, 3]]])
+
+    @unittest.skipIf(shutil.which("node") is None, "node がありません")
+    def test_find_survives_refresh_swaps(self):
+        got = self.node([("keptIndex", "old, count")], (
+            "process.stdout.write(JSON.stringify([keptIndex(3, 7), keptIndex(9, 4), keptIndex(2, 0), "
+            "keptIndex(-1, 5)]));"))
+        self.assertEqual(got, [3, 3, -1, -1])
+        js = _asset("app.js")
+        load = js[js.index("function load(name, url, force, merge)"):js.index("function failPane")]
+        self.assertIn("runFind(", load)
+        self.assertLess(load.index("afterSwap[name]"), load.index("runFind("))
+        self.assertIn("runFind(true)", _function(js, "readMore"))
+        # 印で包むとブラウザのスクロールの錨がずれるので、探し直しでは（取り直しでも、ほかの物を出したときでも）
+        # 前のスクロールの位置に戻す
+        run = _function(js, "runFind")
+        self.assertIn("const top = ui.detail.scrollTop;", run)
+        self.assertIn("\n  ui.detail.scrollTop = top;", run)
+
+    def test_find_bar_sits_under_the_tabs(self):
+        html = _asset("index.html")
+        right = html[html.index('<div id="pane-right">'):html.index("</main>")]
+        self.assertLess(right.index('id="tabs"'), right.index('id="find"'))
+        self.assertLess(right.index('id="find"'), right.index('id="pane-detail"'))
+        for part in ('<div id="find" class="find" role="search" hidden>', 'id="find-q"',
+                     'placeholder="この中を探す"', 'id="find-count"', 'id="find-prev"', 'id="find-next"',
+                     'id="find-close"'):
+            self.assertIn(part, right)
+
+    def test_find_bar_styles_do_not_reach_the_marks(self):
+        # 欄と印はどちらも class="find"。欄の飾り（flex・余白・下線・背景）は #find にだけ付け、本文の中の
+        # <mark class="find"> を行から浮かせない
+        css = _asset("app.css")
+        self.assertIsNone(re.search(r"^\.find(?![\w-])", css, re.M))
+        self.assertIn("display: flex", _rule(css, "#find"))
+        self.assertNotIn("display", _rule(css, "mark.find"))
+
+    def test_find_skips_hidden_and_controls(self):
+        js = _asset("app.js")
+        collect = _function(js, "findText")
+        for part in ("iframe", "button", "input", "select", "textarea", "[hidden]", "getComputedStyle"):
+            self.assertIn(part, collect)
+        # 図の元のコードは、描いている途中も描けた後も数えない（取り直しのたびに数が揺れないように）。描けなかった
+        # 図（失敗の文がある）のコードだけは、それしか読めないので探す
+        self.assertIn('node.matches(".mermaid-src")', collect)
+        self.assertIn('querySelector(".mermaid-error")', collect)
+        self.assertIn("openAround(", _function(js, "showFindHit"))
+        # 印は要素を作って包む（語を HTML にしない）
+        marks = _function(js, "markFindRanges")
+        self.assertIn('createElement("mark")', marks)
+        self.assertNotIn("innerHTML", marks)
+        self.assertNotIn("innerHTML", _function(js, "runFind"))
+        # 今ある検索の印と混ぜない
+        self.assertIn('querySelectorAll("mark:not(.find)")', _function(js, "conversationStops"))
+        self.assertIn(".doc-view .md mark:not(.find)", _function(js, "setupDetail"))
+
+    def test_command_f_routes(self):
+        js = _asset("app.js")
+        key = _function(js, "onKey")
+        self.assertIn('event.key === "f"', key)
+        route = _function(js, "onFindKey")
+        self.assertIn(".conv-q", route)  # 台帳の会話は今の欄へ
+        self.assertIn("openFind()", route)
+        self.assertIn("ui.findQ", route)  # 欄にいるときの ⌘F はブラウザに任せる
+        css = _asset("app.css")
+        for name in ("--find-bg", "--find-current"):
+            self.assertGreaterEqual(css.count(name + ":"), 3)  # ライト・ダーク（選んだとき・自動のとき）
+        self.assertIn("mark.find", css)
 
 
 class MakeDemoTest(unittest.TestCase):

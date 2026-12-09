@@ -566,6 +566,7 @@ def frag_task_file(task: str, rel: str, path: str, content: FileText, *, home: O
                               ("data-how", how))
                       for how, label, cls in (("vscode", "VS Code で開く", "btn pri"), ("finder", "Finder", "btn")))
     buttons += _button("@ をコピー", "btn", ("data-action", "copy"), ("data-copy", at_reference(path)))
+    buttons += _button("探す", "btn", ("data-action", "find"))  # 右のカラムの中を探す欄（⌘F と同じ）
     when = _mtime(content.mtime)
     meta = _join([_e(os.path.splitext(name)[1].lstrip(".").upper()), _e(_size(content.size)),
                   _e(when + " 更新") if when else ""])
