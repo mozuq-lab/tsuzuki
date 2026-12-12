@@ -517,16 +517,19 @@ def _file_meta(item: TaskFileItem) -> str:
 
 
 def _work_files(d: TaskDetail, home: Optional[str]) -> str:
-    """作業用のファイルの段：印を付けたファイル（付けた順）、直下のファイル（新しい順）、フォルダーの行（名前順、
-    中は閉じた箱）。ないとき、フォルダーを読む上限で切ってもいないときは出さない。"""
+    """作業用のファイルの段：印を付けたファイル（付けた順）、このタスクのフォルダー（直下のファイル（新しい順）、
+    フォルダーの行（名前順、中は閉じた箱））。資料の段と同じく、見出しの数を足すと段の数になる。ないとき、
+    フォルダーを読む上限で切ってもいないときは出さない。"""
     if not d.work_files and not d.work_pinned and not d.folder_cut:
         return ""
     out = ['<div class="sec">作業用のファイル %s</div>' % _n(d.work_total)]
     if d.work_pinned:
         out.append(_fold("印を付けたファイル", len(d.work_pinned)))
         out += [_work_row(item, home, pinned=True, label=item.rel_path) for item in d.work_pinned]
+    rest = d.work_total - len(d.work_pinned)  # 印の束を除いた、並びの全部の数（300件で切る前）
+    if d.work_files:
+        out.append(_fold("このタスクのフォルダー", rest))
     out += _tree(d, d.work_files, d.work_dirs, "work", lambda item: _work_row(item, home))
-    rest = d.work_total - len(d.work_pinned)  # 印の束を除いた、並びの全部の数
     if rest > len(d.work_files):
         out.append('<div class="listnote">新しい順に%s件まで並べています（ほか %s件）</div>'
                    % (_n(WORK_FILES_LIMIT), _n(rest - len(d.work_files))))

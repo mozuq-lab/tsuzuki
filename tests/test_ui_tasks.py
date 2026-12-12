@@ -764,6 +764,32 @@ class UiTasksTest(SafeMarkup, unittest.TestCase):
         self.assertIn('<div class="sec">作業用のファイル 1</div>', only)
         self.assertIn("印を付けたファイル", only)
 
+    def test_work_files_folder_heading(self):
+        work = lambda html: html[html.index('<div class="sec">作業用のファイル'):]  # 資料の段にも同じ見出しがある
+        folds = lambda html: re.findall(r'<div class="fold">([^<]*)<span class="n">([^<]*)</span></div>', work(html))
+        pinned = [file_item(TASK + "/api/login.http", rel_path="api/login.http", ext=".http"),
+                  file_item(TASK + "/gone.sql", rel_path="gone.sql", ext=".sql", missing=True)]
+        # 印があるとき：印の束の後に、印のないファイルの見出し（数を足すと段の数）
+        html = frag_task_card(make_detail(work_files=self.work(), work_total=6, work_pinned=pinned,
+                                          work_dirs={"sql": DirStat(3, 1795243515.0)}), resume_default="vscode")
+        self.assertEqual(folds(html), [("印を付けたファイル", "2"), ("このタスクのフォルダー", "4")])
+        section = work(html)[work(html).index("このタスクのフォルダー"):]
+        self.assertLess(section.index("check-login.sql"), section.index("sql/"))
+        self.assertNotIn("api/login.http", section)  # 印の束の行は見出しの前
+        # 印がないときも出す
+        plain = frag_task_card(make_detail(work_files=self.work(), work_total=4), resume_default="vscode")
+        self.assertEqual(folds(plain), [("このタスクのフォルダー", "4")])
+        # 300件を超えるとき：数は切る前の数。添え書きは見出しの下
+        many = frag_task_card(make_detail(work_files=self.work(), work_total=312, work_pinned=pinned),
+                              resume_default="vscode")
+        self.assertEqual(folds(many), [("印を付けたファイル", "2"), ("このタスクのフォルダー", "310")])
+        self.assertLess(work(many).index("このタスクのフォルダー"), work(many).index("（ほか 306件）"))
+        # 全部に印を付けたとき、ファイルがないときは出さない
+        only = frag_task_card(make_detail(work_pinned=pinned[1:], work_total=1), resume_default="vscode")
+        self.assertEqual(folds(only), [("印を付けたファイル", "1")])
+        only_cut = frag_task_card(make_detail(folder_cut=True), resume_default="vscode")
+        self.assertEqual(folds(only_cut), [])
+
     def test_work_rows_without_a_doc_open_as_files(self):
         html = frag_task_card(make_detail(work_files=self.work(), work_total=4), resume_default="vscode")
         rows = re.findall(r'<div class="doc wk">(.*?)</div>', html[html.index("作業用のファイル 4"):])
