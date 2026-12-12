@@ -20,9 +20,8 @@ from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional, Tuple
 
 from tsuzuki.config import Config
-from tsuzuki.resume import STEP_TIMEOUT, ActionOutcome, _execute, _fail, _first_line, _run
+from tsuzuki.resume import STEP_TIMEOUT, ActionOutcome, _execute, _fail, _first_line, _run, workspace_window
 from tsuzuki.sources.live import LiveSession
-from tsuzuki.tasks import within
 from tsuzuki.vscode_ext import VSCodeTerminal
 
 PS_ARGS = ["ps", "-axo", "pid=,ppid=,tty=,comm="]
@@ -143,10 +142,7 @@ def editor_target(s: LiveSession, workspace: Optional[str], *, isfile: Callable[
     あるフォルダーの中で動いていればワークスペース、ほかは会話の作業ディレクトリ。"""
     if not os.path.isabs(s.cwd):  # 「-」で始まる値などを open の引数にしない
         return ""
-    if workspace and os.path.isabs(workspace) and workspace.endswith(".code-workspace") and isfile(workspace) \
-            and within(s.cwd, os.path.dirname(workspace)):
-        return workspace
-    return s.cwd
+    return workspace_window(s.cwd, workspace, isfile=isfile) or s.cwd
 
 
 def focus_window(s: LiveSession, host: Host, *, cfg: Config, terminal: Optional[VSCodeTerminal],

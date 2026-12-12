@@ -1028,7 +1028,8 @@ def _api_resume(app: App, data: Dict[str, Any]) -> Dict[str, Any]:
         raise _HttpError(400, BAD_REQUEST % "confirm")
     with app.connect() as conn:
         return _outcome(resume(conn, session_id, how, cfg=app.cfg, live=app.live(), confirm=confirm,
-                               runner=app.runner, sleep=app.sleep, terminal=app.vscode_terminal()))
+                               runner=app.runner, sleep=app.sleep, terminal=app.vscode_terminal(),
+                               workspace=_session_workspace(app, conn, session_id)))
 
 
 def _api_focus(app: App, data: Dict[str, Any]) -> Dict[str, Any]:
@@ -1039,8 +1040,7 @@ def _api_focus(app: App, data: Dict[str, Any]) -> Dict[str, Any]:
     workspace = None
     if s is not None:
         with app.connect() as conn:
-            task = present.linked_tasks(conn, [session_id]).get(session_id)
-            workspace = _task_workspace(app, conn, task["name"]) if task is not None else None
+            workspace = _session_workspace(app, conn, session_id)
     out = focusing.focus(s, cfg=app.cfg, terminal=app.vscode_terminal(), workspace=workspace, runner=app.runner,
                          sleep=app.sleep)
     if out.ok and s is not None and s.state == present.REPLY and s.status_at is not None:
@@ -1065,6 +1065,12 @@ def _api_now_seen(app: App, data: Dict[str, Any]) -> Dict[str, Any]:
     except sqlite3.OperationalError:  # busy_timeout を過ぎても、台帳がふさがっていた
         return {"ok": False, "needs_confirm": False, "message": SEEN_BUSY}
     return {"ok": True, "needs_confirm": False, "message": SEEN_SET}
+
+
+def _session_workspace(app: App, conn: sqlite3.Connection, session_id: str) -> Optional[str]:
+    """会話が結び付いたタスク（now.linked_tasks）の task.md の workspace。結び付いたタスクがなければ None。"""
+    task = present.linked_tasks(conn, [session_id]).get(session_id)
+    return _task_workspace(app, conn, task["name"]) if task is not None else None
 
 
 def _task_workspace(app: App, conn: sqlite3.Connection, task: str) -> Optional[str]:

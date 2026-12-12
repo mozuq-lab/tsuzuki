@@ -1049,6 +1049,24 @@ class TaskServerTest(ServerCase):
             self.assertTrue(r.json()["ok"], r.json())
             self.assertEqual(self.calls[0], ["open", "-a", "Visual Studio Code", self.proj])
 
+    def test_resume_in_vscode_terminal_opens_the_linked_tasks_workspace(self):
+        # VS Code のターミナルでの再開は、会話が結び付いたタスクのワークスペースの窓で開く（タスクは台帳から引く）
+        ws = os.path.join(self.work, "x.code-workspace")  # 会話のフォルダー（proj）はこの下
+        write_file(ws, json.dumps({"folders": [{"path": "."}]}))
+        write_file(self.task_md, (TASK_MD % self.proj).replace("repo:", "workspace: %s\nrepo:" % ws, 1))
+        self.reindex(tasks_root=Path(self.tasks_root))
+        resume = {"session_id": S1, "how": "vscode-terminal", "confirm": False}
+        with mock.patch.object(server.VSCodeTerminal, "installed", return_value=True):
+            self.action("/api/task-link", {"task": "2026-11-20-a", "session_id": S1, "action": "remove"})
+            self.calls.clear()
+            self.assertTrue(self.action("/api/resume", resume).json()["ok"])
+            self.assertEqual(self.calls[0], ["open", "-a", "Visual Studio Code", self.proj])  # 結び付いていない
+            self.action("/api/task-link", {"task": "2026-11-20-a", "session_id": S1, "action": "add"})
+            self.calls.clear()
+            r = self.action("/api/resume", resume)
+            self.assertTrue(r.json()["ok"], r.json())
+            self.assertEqual(self.calls[0], ["open", "-a", "Visual Studio Code", ws])
+
     def test_task_fragments(self):
         self.assertIn('data-task="2026-11-20-a"', self.get("/frag/tasks", cookie=True).body)
         self.assertEqual(self.get("/frag/task/" + quote("2026-11-22-ログイン"), cookie=True).status, 200)

@@ -1,5 +1,4 @@
 import contextlib
-import inspect
 import io
 import json
 import os
@@ -401,11 +400,63 @@ class WorkspaceTest(unittest.TestCase):
         return start_conversation(self.conn, "2026-11-20-a", how, cfg=self.cfg, runner=self.runner,
                                   sleep=lambda s: None, terminal=terminal, workspace=workspace)
 
-    def test_resume_has_no_workspace(self):
-        self.assertNotIn("workspace", inspect.signature(resume).parameters)
-
     def request_of(self, terminal):
         return json.loads((terminal.requests / ("a" * 32 + ".json")).read_text(encoding="utf-8"))
+
+    def resume_in(self, how, cwd, workspace, terminal=None):
+        """作業ディレクトリが cwd のセッションを、結び付いたタスクのワークスペース workspace で再開する。"""
+        self.conn.execute("UPDATE sessions SET cwd = ? WHERE id = ?", (cwd, SID))
+        return resume(self.conn, SID, how, cfg=self.cfg, live={}, confirm=False, runner=self.runner,
+                      sleep=lambda s: None, terminal=terminal, workspace=workspace)
+
+    def taken_request(self, terminal):
+        """書かれた依頼を読んで消す（依頼の ID がいつも同じなので、次の依頼を書けるように）。"""
+        request = self.request_of(terminal)
+        (terminal.requests / ("a" * 32 + ".json")).unlink()
+        return request
+
+    def test_resume_in_vscode_terminal_opens_the_workspace_window(self):
+        # 窓はワークスペース、claude --resume は会話を始めたフォルダーで（ワークスペースのフォルダーにしない）
+        terminal = self.terminal()
+        for cwd in (self.ws_dir, os.path.join(self.ws_dir, "app")):
+            with self.subTest(cwd=cwd):
+                self.calls.clear()
+                out = self.resume_in("vscode-terminal", cwd, self.ws, terminal)
+                self.assertEqual((out.ok, out.message), (True, "VS Code のターミナルで開きました"))
+                self.assertEqual(self.calls, [["open", "-a", "Visual Studio Code", self.ws],
+                                              ["open", "vscode://tsuzuki-local.terminal/run?id=" + "a" * 32]])
+                self.assertEqual(self.taken_request(terminal),
+                                 {"cwd": cwd, "command": "claude --resume " + SID, "name": "Claude Code"})
+
+    def test_resume_outside_the_workspace_folder_opens_its_own_folder(self):
+        # ワークスペースのファイルのあるフォルダーの外で始めた会話は、「窓へ移る」と同じく、そのフォルダーの窓
+        terminal = self.terminal()
+        for other in (os.path.join(self.d, "other"), self.ws_dir + "2"):
+            os.makedirs(other)
+            with self.subTest(cwd=other):
+                self.calls.clear()
+                self.assertTrue(self.resume_in("vscode-terminal", other, self.ws, terminal).ok)
+                self.assertEqual(self.calls[0], ["open", "-a", "Visual Studio Code", other])
+                self.assertEqual(self.taken_request(terminal)["cwd"], other)
+
+    def test_resume_without_a_usable_workspace_opens_the_folder(self):
+        # ワークスペースが使えなくても断らずに、これまでどおりフォルダーの窓で再開する
+        plain = os.path.join(self.ws_dir, "plain.txt")
+        Path(plain).write_text("{}", encoding="utf-8")
+        terminal = self.terminal()
+        for bad in (None, os.path.join(self.ws_dir, "gone.code-workspace"), plain, "~/x.code-workspace"):
+            with self.subTest(workspace=bad):
+                self.calls.clear()
+                self.assertTrue(self.resume_in("vscode-terminal", self.ws_dir, bad, terminal).ok)
+                self.assertEqual(self.calls[0], ["open", "-a", "Visual Studio Code", self.ws_dir])
+                self.taken_request(terminal)
+
+    def test_panel_resume_keeps_the_folder_window(self):
+        # パネルは窓の最初のフォルダーの記録しか探さず、なければ黙って新しい会話を始める（2026-11-25 に実機で
+        # 確かめた）ので、ワークスペースの窓では開かない
+        out = self.resume_in("vscode", self.ws_dir, self.ws)
+        self.assertTrue(out.ok)
+        self.assertEqual(self.calls[0], ["open", "-a", "Visual Studio Code", self.ws_dir])
 
     def test_new_conversation_in_a_workspace(self):
         # パネルは窓の最初のフォルダー（VS Code の決まり）なので、今のまま（作業ディレクトリはタスク側）

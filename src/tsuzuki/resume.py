@@ -13,7 +13,7 @@ from tsuzuki.config import Config
 from tsuzuki.sources.live import LiveSession
 from tsuzuki.taskrename import current_path, former_folders
 from tsuzuki.taskstart import start_dir
-from tsuzuki.tasks import TASK_MD, at_reference
+from tsuzuki.tasks import TASK_MD, at_reference, within
 from tsuzuki.vscode_ext import NOT_INSTALLED, VSCodeTerminal
 
 VSCODE_URI = "vscode://anthropic.claude-code/open?session={session_id}"
@@ -154,10 +154,22 @@ def _missing_workspace(workspace: Optional[str]) -> Optional[ActionOutcome]:
     return None
 
 
+def workspace_window(cwd: str, workspace: Optional[str], *, isfile=os.path.isfile) -> Optional[str]:
+    """会話の窓にする、結び付いたタスクのワークスペース。絶対パスの .code-workspace の普通のファイルで、cwd がその
+    ファイルのあるフォルダーの中にあるときだけそれを返し、ほかは None（会話のフォルダーの窓にする）。"""
+    if workspace and os.path.isabs(workspace) and workspace.endswith(".code-workspace") and isfile(workspace) \
+            and within(cwd, os.path.dirname(workspace)):
+        return workspace
+    return None
+
+
 def resume(conn: sqlite3.Connection, session_id: str, how: str, *, cfg: Config, live: Dict[str, LiveSession],
            confirm: bool, runner=_run, sleep=time.sleep, isdir=os.path.isdir,
-           terminal: Optional[VSCodeTerminal] = None) -> ActionOutcome:
-    """how は vscode・vscode-terminal・terminal。vscode-terminal は terminal（依頼の書き先）が要る。"""
+           terminal: Optional[VSCodeTerminal] = None, workspace: Optional[str] = None) -> ActionOutcome:
+    """how は vscode・vscode-terminal・terminal。vscode-terminal は terminal（依頼の書き先）が要る。
+    workspace（会話が結び付いたタスクのワークスペース）は vscode-terminal だけが使い、会話がそのファイルのある
+    フォルダーの中にあれば、その窓で開く（claude --resume は会話のフォルダーで実行する）。vscode のパネルは、
+    窓の最初のフォルダーの記録しか探さないので、使わない。"""
     if how not in ("vscode", "vscode-terminal", "terminal"):
         return ActionOutcome(False, False, "再開の方法が正しくありません")
     row = conn.execute("SELECT cwd, transcript_exists FROM sessions WHERE id = ?", (session_id,)).fetchone() \
@@ -182,7 +194,7 @@ def resume(conn: sqlite3.Connection, session_id: str, how: str, *, cfg: Config, 
                         runner=runner, sleep=sleep, delay_ms=cfg.vscode_uri_delay_ms)
     if how == "vscode-terminal":
         return _in_vscode_terminal(terminal, cwd, claude_resume(session_id), "VS Code のターミナルで開きました",
-                                   cfg=cfg, runner=runner, sleep=sleep)
+                                   cfg=cfg, runner=runner, sleep=sleep, window=workspace_window(cwd, workspace))
     return _execute(terminal_steps(cwd, session_id), "Terminal で開きました", runner=runner, sleep=sleep)
 
 
