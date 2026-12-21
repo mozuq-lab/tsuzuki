@@ -6,9 +6,10 @@
 
 // qdays・role・order は検索の期間・発言者・並び順（一覧の期間 days とは別。検索の既定は、すべて・新しい順）。
 // task と status はタスクの表示の、選んだタスク（フォルダー名）と状況の絞り込み（t は会話のターンに使っている）。
-// f はタスクの表示で開いた作業用のファイル（タスクのフォルダーからの相対パス）。fk は「分岐元も並べる」
+// f はタスクの表示で開いた作業用のファイル（タスクのフォルダーからの相対パス）。fk は「分岐元も並べる」。
+// b はタスクの表示の中央を、段階ごとの列（ボード）で出すか（"1"）
 const HASH_KEYS = ["v", "p", "s", "q", "i", "t", "c", "d", "k", "days", "h", "fk", "qdays", "role", "order", "task",
-  "status", "cq", "f"];
+  "status", "cq", "f", "b"];
 const VIEWS = ["tasks", "sessions", "docs"];
 const STATUSES = ["", "done", "all"]; // 状況の絞り込み。"" は進行中と待ち（既定）
 const NO_PLACE = "0"; // タスクの表示の「場所なし」（台帳の場所の ID は 1 から）
@@ -108,10 +109,12 @@ else darkQuery.addListener(applyTheme);
 // カラムの幅・隠したカラム・文字の大きさ（まとめて「並び」）。localStorage の LAYOUT_KEY に JSON で覚える。
 // 読み書きは try の中（使えなくても、この画面の間は効く）。読んだ値も cleanLayout で確かめる。
 // アプリ（Tsuzuki.app）は起動のたびにポートが変わり localStorage が引き継がれないので、表示と同じく、変えた値をアプリにも送る
-// 見た目は CSS の変数（CSSOM の setProperty。style 属性は CSP で止まる）と body の class で変える
+// 見た目は CSS の変数（CSSOM の setProperty。style 属性は CSP で止まる）と body の class で変える。
+// 中央の幅は、一覧（listWidth）とボード（boardWidth。段階の列が並ぶので広い）で別に覚える
 const LAYOUT_KEY = "tsuzuki-layout";
-const LAYOUT_DEFAULT = { leftWidth: 215, listWidth: 375, hideLeft: false, hideList: false, textScale: 1 };
-const LAYOUT_RANGES = { leftWidth: [160, 420], listWidth: [240, 720] };
+const LAYOUT_DEFAULT = { leftWidth: 215, listWidth: 375, boardWidth: 760, hideLeft: false, hideList: false,
+  textScale: 1 };
+const LAYOUT_RANGES = { leftWidth: [160, 420], listWidth: [240, 720], boardWidth: [360, 2400] };
 const TEXT_SCALES = [0.9, 1, 1.1, 1.2, 1.35, 1.5];
 let layout = LAYOUT_DEFAULT;
 try {
@@ -120,7 +123,7 @@ try {
   layout = cleanLayout(null);
 }
 
-// 並びの値を確かめる：5つのキーだけを持つ物にする。幅は整数に丸めて範囲に収め、真偽は true のときだけ真、
+// 並びの値を確かめる：6つのキーだけを持つ物にする。幅は整数に丸めて範囲に収め、真偽は true のときだけ真、
 // 文字の大きさは段のどれかでなければ 1。物でない値や数でない幅は既定
 function cleanLayout(value) {
   const given = value && typeof value === "object" && !Array.isArray(value) ? value : {};
@@ -150,6 +153,7 @@ function nextScale(scale, step) {
 function applyLayout() {
   document.documentElement.style.setProperty("--left-width", layout.leftWidth + "px");
   document.documentElement.style.setProperty("--list-width", layout.listWidth + "px");
+  document.documentElement.style.setProperty("--board-width", layout.boardWidth + "px");
   document.documentElement.style.setProperty("--text-scale", String(layout.textScale));
   document.body.classList.toggle("hide-left", layout.hideLeft);
   document.body.classList.toggle("hide-list", layout.hideList);
@@ -223,7 +227,7 @@ function onColumnPointerDown(event) {
 
 function onColumnPointerMove(event) {
   if (!columnDrag) return;
-  const key = columnDrag.name === "left" ? "leftWidth" : "listWidth";
+  const key = columnDrag.name === "left" ? "leftWidth" : listWidthKey();
   layout = cleanLayout(Object.assign({}, layout, { [key]: columnWidth(columnDrag.name, event.clientX) }));
   applyLayout();
 }
@@ -240,8 +244,13 @@ function onColumnPointerUp() {
 function onColumnDoubleClick(event) {
   const handle = event.target.closest && event.target.closest(".col-handle");
   if (!handle) return;
-  setLayout(handle.dataset.col === "left" ? { leftWidth: LAYOUT_DEFAULT.leftWidth }
-    : { listWidth: LAYOUT_DEFAULT.listWidth });
+  const key = handle.dataset.col === "left" ? "leftWidth" : listWidthKey();
+  setLayout({ [key]: LAYOUT_DEFAULT[key] });
+}
+
+// 中央の幅の鍵：ボードを出しているときはボードの幅、ほかは一覧の幅
+function listWidthKey() {
+  return document.body.classList.contains("show-board") ? "boardWidth" : "listWidth";
 }
 
 // ポインターの位置からの幅：左は3つのペインの左の端から、中央は中央のペインの左の端から（範囲は cleanLayout）
@@ -293,6 +302,7 @@ const ui = {
   findCount: byId("find-count"),
   findPrev: byId("find-prev"),
   findNext: byId("find-next"),
+  currentTask: byId("current-task"), // 上の帯の「今のタスク」（/api/status の task_current）
 };
 
 // 各ペインに入っている断片。url が同じなら取り直さない（取りに行っている途中なら、その結果を待つ）
@@ -386,6 +396,7 @@ function normalize(raw) {
     st.f = "";
   }
   st.status = STATUSES.includes(st.status) ? st.status : "";
+  st.b = st.v === "tasks" && st.b === "1" ? "1" : ""; // ボードはタスクの表示だけ
   if (st.v !== "tasks" && st.p === NO_PLACE) st.p = ""; // 「場所なし」はタスクの表示だけ
   st.c = st.c === "1" && st.s ? "1" : "";
   if (!st.c) st.t = "";
@@ -521,6 +532,7 @@ async function render() {
 function syncChrome(st) {
   document.body.classList.toggle("docs", st.v === "docs");
   document.body.classList.toggle("tasks", st.v === "tasks");
+  document.body.classList.toggle("show-board", st.b === "1");
   document.body.classList.toggle("searching", Boolean(st.q));
   for (const button of document.querySelectorAll("[data-view]")) {
     if (button.dataset.view === st.v) button.setAttribute("aria-current", "page");
@@ -565,9 +577,10 @@ function searchParams(st) {
   };
 }
 
-// タスクの一覧には選んだタスクを送らない（行を選ぶたびに一覧を取り直さない。印は markSelection が付ける）
+// タスクの一覧には選んだタスクを送らない（行を選ぶたびに一覧を取り直さない。印は markSelection が付ける）。
+// ボードも同じタスクを、段階ごとの列に並べる
 function listUrl(st) {
-  if (st.v === "tasks") return "/frag/tasks" + query({ status: st.status, place: st.p });
+  if (st.v === "tasks") return (st.b ? "/frag/task-board" : "/frag/tasks") + query({ status: st.status, place: st.p });
   if (st.v === "docs") return "/frag/docs" + query({ kind: st.k, place: st.p, q: st.q });
   if (st.q) return "/frag/search" + query(searchParams(st));
   return "/frag/list" + query({ place: st.p, days: st.days, headless: st.h, forks: st.fk });
@@ -1222,6 +1235,11 @@ const ACTIONS = {
   "doc-conversation": (button) => toggleDocConversation(button),
   "doc-conversation-start": (button) => startDocConversation(button),
   "dir-toggle": (row) => toggleDir(row),
+  "task-board": (button) => go({ b: button.dataset.board }, true),
+  "task-current": (button) => setCurrentTask(button),
+  "current-task-open": (button) => openCurrentTask(button.dataset.task),
+  "subtask-state": (button) => writeSubtask(button, button.dataset.state),
+  "subtask-add": (button) => openSubtaskForm(button),
   "bundle-more": (button) => toggleMore(button),
   "new-task": () => openNewTask(),
   // 一覧の上の束
@@ -2178,6 +2196,167 @@ function pinDoc(button) {
   sendTask("/api/task-pin", { task: card.dataset.task, path: button.dataset.path, pin: button.dataset.pin === "true" });
 }
 
+// サブタスク（task.md の「## サブタスク」の行）。カードの .sub は、何番目のサブタスクか（data-sub）と、その行の文
+// （data-text）を持つ。サーバーは、その番号の行の文が同じときだけ箱の印を書き換える（ほかで書き換わっていれば断る）
+function subtaskFields(sub, next) {
+  return { op: "state", index: Number(sub.dataset.sub), text: sub.dataset.text || "", state: next };
+}
+
+// 「始める」「済み」「戻す」など：そのサブタスクの状態を変える
+function writeSubtask(button, next) {
+  const sub = button.closest(".sub");
+  if (sub && next) writeTask("/api/task-subtask", button, subtaskFields(sub, next));
+}
+
+// 「＋ 足す」：サブタスクの入力欄を出して、入力に移る
+function openSubtaskForm(button) {
+  const card = button.closest(".task-card");
+  const form = card ? card.querySelector(".subtask-form") : null;
+  if (!form) return;
+  form.hidden = false;
+  const input = form.elements.text;
+  if (input) input.focus();
+}
+
+// サブタスクの入力欄の「足す」：節の末尾に1行足す。カードを取り直したあとも、続けて足せるよう欄を開き直す
+// （書けなかったときは、打った文を戻す）
+async function addSubtask(form) {
+  const card = form.closest(".task-card");
+  const input = form.elements.text;
+  if (!card || !input || busyWriting()) return;
+  const task = card.dataset.task;
+  const text = input.value;
+  writing = true;
+  let answer;
+  try {
+    answer = await postWrite("/api/task-subtask", { task: task, mtime: Number(card.dataset.mtime),
+      size: Number(card.dataset.size), op: "add", text: text });
+  } finally {
+    writing = false;
+  }
+  if (!answer) return;
+  toast(answer.message);
+  await reloadTasks();
+  const shown = ui.detail.querySelector(".task-card");
+  const next = shown && shown.dataset.task === task ? shown.querySelector(".subtask-form") : null;
+  if (!next) return;
+  next.hidden = false;
+  if (!answer.ok && next.elements.text) next.elements.text.value = text;
+  if (next.elements.text) next.elements.text.focus();
+}
+
+// 「☆ 今のタスクにする」「★ 今のタスク」：今のタスクを選ぶ・外す（台帳だけに書く）。上の帯のボタンもすぐ合わせる
+async function setCurrentTask(button) {
+  const card = button.closest(".task-card");
+  if (!card) return;
+  await sendTask("/api/task-current", { task: card.dataset.task, on: button.dataset.on === "true" });
+  pollStatus();
+}
+
+// 上の帯の「今のタスク」：そのタスクのカードを出す。今の一覧にあれば、一覧の行を選ぶのと同じ（絞り込みはそのまま）。
+// なければタスクの表示へ移る（完了したタスクなら状況は「すべて」）
+function openCurrentTask(name) {
+  if (!isTaskName(name || "")) return;
+  if (state.v === "tasks" && findRow("task", name)) {
+    go({ task: name, d: "", s: "", c: "", t: "", cq: "" }, true);
+    return;
+  }
+  const current = lastStatus && lastStatus.task_current;
+  const done = Boolean(current && current.name === name && current.status === "done");
+  go({ v: "tasks", task: name, status: done ? "all" : "", p: "", s: "", c: "", d: "", q: "", t: "", i: "" }, true);
+}
+
+// 上の帯の「今のタスク」のボタンを、/api/status の task_current（{ name, title, status } か null）に合わせる
+function showCurrentTask(current) {
+  const button = ui.currentTask;
+  if (!button) return;
+  const name = current && isTaskName(current.name || "") ? current.name : "";
+  const title = name ? String(current.title || name) : "";
+  button.hidden = !name;
+  button.dataset.task = name;
+  const text = name ? "★ " + title : "";
+  if (button.textContent !== text) button.textContent = text;
+  button.title = name ? "今のタスク：" + title + "（押すとカードを出す）" : "";
+}
+
+// ドラッグで動かす：ボードのタスクの札を段階の列へ（task.md の stage の行）、カードのサブタスクを状態の列へ
+// （サブタスクの行の箱の印）。どちらもボタンと同じ経路で送る。見た目は class だけで変える
+let dragging = null; // 動かしている物 { node, kind: "task" か "sub" }
+
+function dropTarget(event) {
+  if (!dragging || !(event.target instanceof Element)) return null;
+  if (dragging.kind === "task") {
+    const col = event.target.closest(".board .bcol");
+    return col && ui.list.contains(col) ? col : null;
+  }
+  const col = event.target.closest(".sub-col");
+  // サブタスクは同じカードの中だけ
+  return col && col.closest(".task-card") === dragging.node.closest(".task-card") ? col : null;
+}
+
+function onDragStart(event) {
+  const target = event.target instanceof Element ? event.target : null;
+  const card = target && target.closest(".board .bcard[data-task]");
+  const sub = !card && target ? target.closest(".sub[data-sub]") : null;
+  const node = card && ui.list.contains(card) ? card : sub && ui.detail.contains(sub) ? sub : null;
+  if (!node) return;
+  dragging = { node: node, kind: card ? "task" : "sub" };
+  node.classList.add("dragging");
+  document.body.classList.add("drag-" + dragging.kind);
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("text/plain", node.dataset.task || node.dataset.text || ""); // WebKit は何か要る
+  }
+}
+
+function onDragOver(event) {
+  const col = dropTarget(event);
+  if (!col) return;
+  event.preventDefault(); // ここに落とせる
+  if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+  markDrop(col);
+}
+
+function onDragLeave(event) {
+  const col = dropTarget(event);
+  if (col && !(event.relatedTarget instanceof Node && col.contains(event.relatedTarget))) col.classList.remove("drop");
+}
+
+function onDrop(event) {
+  const col = dropTarget(event);
+  if (!col) return;
+  event.preventDefault();
+  const moved = dragging;
+  endDrag();
+  if (moved.kind === "task") {
+    const card = moved.node;
+    if (!col.dataset.stage || col.dataset.stage === card.dataset.stage) return;
+    sendTask("/api/task-stage", { task: card.dataset.task, stage: col.dataset.stage, mtime: Number(card.dataset.mtime),
+      size: Number(card.dataset.size) });
+    return;
+  }
+  const sub = moved.node;
+  // 「済み」の列には、やめたサブタスクも出す（やめたものを落としても「済み」にはしない）
+  if (!col.dataset.state || sub.closest(".sub-col") === col) return;
+  writeTask("/api/task-subtask", sub, subtaskFields(sub, col.dataset.state));
+}
+
+function markDrop(col) {
+  for (const node of document.querySelectorAll(".drop")) {
+    if (node !== col) node.classList.remove("drop");
+  }
+  col.classList.add("drop");
+}
+
+function endDrag() {
+  if (dragging) {
+    dragging.node.classList.remove("dragging");
+    document.body.classList.remove("drag-" + dragging.kind);
+  }
+  dragging = null;
+  for (const node of document.querySelectorAll(".drop")) node.classList.remove("drop");
+}
+
 // タスクのカードのファイルの一覧の開閉：フォルダーの行（押すと直後の箱を開閉する）と、共通の資料・ほかの場所の資料の
 // 「ほか N件を出す」（直前の箱を開閉する）。開いた箱の data-key を、タスクごとに localStorage に覚え、カードを入れ替えた
 // ときに開き直す。保存が使えなくても、この画面の間は開いたまま（覚えないだけ）
@@ -2237,12 +2416,13 @@ function saveOpen(card) {
 
 // 右のペインの Markdown の折りたたみ（<details>）の開け閉め。取り直しの入れ替え（Claude が作業していると、カードや
 // 資料は台帳の更新ごとに入れ替わる）の前に覚え、後で戻す。数が変わったら（本文が変わったら）戻さない
+// （タスクのカードの目的の折りたたみ details.purpose も同じ）
 function foldStates() {
-  return Array.from(ui.detail.querySelectorAll(".md details"), (fold) => fold.open);
+  return Array.from(ui.detail.querySelectorAll(".md details, details.purpose"), (fold) => fold.open);
 }
 
 function restoreFolds(states) {
-  const folds = ui.detail.querySelectorAll(".md details");
+  const folds = ui.detail.querySelectorAll(".md details, details.purpose");
   if (folds.length !== states.length) return;
   folds.forEach((fold, i) => {
     if (fold.open !== states[i]) fold.open = states[i];
@@ -2426,6 +2606,9 @@ function onSubmit(event) {
   } else if (form.id === "tasks-root") {
     event.preventDefault();
     saveTasksRoot(form, false);
+  } else if (form.classList.contains("subtask-form")) {
+    event.preventDefault();
+    addSubtask(form);
   } else if (form.classList.contains("doc-conv-form")) {
     event.preventDefault(); // Enter で送らない（開き方はボタンで選ぶ）
   }
@@ -2576,6 +2759,7 @@ async function pollStatus() {
     ui.status.textContent = data.last_update_at ? "索引 " + localTime(data.last_update_at) : "索引 まだありません";
   }
   showCounts();
+  showCurrentTask(data.task_current);
   showBanner([data.format_warning, data.source_warning].concat(data.errors || []));
   const now = data.now || { turn: 0, sig: "" };
   showTurn(now.turn);
@@ -3181,6 +3365,11 @@ ui.tabs.addEventListener("pointerup", onTabPointerUp);
 ui.tabs.addEventListener("pointercancel", onTabPointerUp);
 window.addEventListener("pagehide", rememberTabPosition); // 読み込み直したとき、今のタブで見ていた所に戻す
 document.addEventListener("submit", onSubmit);
+document.addEventListener("dragstart", onDragStart);
+document.addEventListener("dragover", onDragOver);
+document.addEventListener("dragleave", onDragLeave);
+document.addEventListener("drop", onDrop);
+document.addEventListener("dragend", endDrag);
 document.addEventListener("keydown", onKey);
 window.addEventListener("popstate", fromPopState);
 window.addEventListener("hashchange", fromHashChange);

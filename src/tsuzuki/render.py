@@ -50,6 +50,13 @@ def render_markdown(text: str, *, breaks: bool = False) -> str:
     return "\n".join(_blocks(html.escape(text).split("\n"), 0, breaks))
 
 
+def render_inline(text: str) -> str:
+    """1行の Markdown（インラインのコード・太字・斜体・リンク）を HTML にする。ほかはすべて文字として出す。
+    改行は空白にする（サブタスクの1行など、段落にしない所に使う）。"""
+    text = re.sub(r"\r\n?|\n", " ", text or "").replace("\x00", "\N{REPLACEMENT CHARACTER}")
+    return _inline(html.escape(text))
+
+
 def render_plain(text: str) -> str:
     """エスケープし、改行を <br> にする。"""
     return re.sub(r"\r\n?|\n", "<br>", html.escape(text or ""))

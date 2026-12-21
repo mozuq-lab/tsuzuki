@@ -57,10 +57,13 @@ class StaleTest(Base):
         self.assertNotIn("readme", c.missing)
         self.assertEqual(c.stale, ("readme",))
         self.write(os.path.join(self.root, "README.md"), "# 決まり\n\n## 作業用のファイル\n")
-        self.assertEqual(self.stale(self.repo), ("readme",))  # 引き継ぎを書くときの節もいる
+        self.assertEqual(self.stale(self.repo), ("readme",))  # サブタスクの書き方と、引き継ぎを書くときの節もいる
         c = taskprep.check(self.repo, self.root, home=self.home, claude_dir=self.claude)
-        self.assertEqual(c.readme_missing, ("## 引き継ぎを書くとき",))
+        self.assertEqual(c.readme_missing, ("## サブタスクの書き方", "## 引き継ぎを書くとき"))
         self.write(os.path.join(self.root, "README.md"), "# 決まり\n\n## 作業用のファイル\n\n## 引き継ぎを書くとき\n")
+        self.assertEqual(self.stale(self.repo), ("readme",))
+        self.write(os.path.join(self.root, "README.md"),
+                   "# 決まり\n\n## サブタスクの書き方\n\n## 作業用のファイル\n\n## 引き継ぎを書くとき\n")
         self.assertEqual(self.stale(self.repo), ())
 
     def test_only_the_missing_sections_are_appended(self):
@@ -68,7 +71,7 @@ class StaleTest(Base):
         self.write(readme, "# 決まり\n\n## 作業用のファイル\n- 自分の文\n")
         taskprep.append_readme_section(self.root, "~/tasks", claude_dir=self.claude)
         self.assertEqual(self.read(readme).decode("utf-8"), "# 決まり\n\n## 作業用のファイル\n- 自分の文\n\n" + readme_section(
-            tasks_root_display="~/tasks", headings=("## 引き継ぎを書くとき",)))
+            tasks_root_display="~/tasks", headings=("## サブタスクの書き方", "## 引き継ぎを書くとき")))
         self.assertEqual(self.stale(self.repo), ())
 
     def test_an_unreadable_readme_is_not_called_stale(self):
@@ -211,7 +214,8 @@ class CheckTest(Base):
 
     def test_skills_without_the_session_lookup_are_stale_and_kept(self):
         for n in ("task-start", "task-handoff", "session-recall"):
-            self.write(os.path.join(self.repo, ".claude", "skills", n, "SKILL.md"), "session-tasks.json を引く。recall_turns を読む")
+            self.write(os.path.join(self.repo, ".claude", "skills", n, "SKILL.md"),
+                       "session-tasks.json を引く。サブタスクの箱を書く。recall_turns を読む")
         self.assertNotIn("skills", self.stale(self.repo))
         old = os.path.join(self.claude, "skills", "task-start", "SKILL.md")
         self.write(old, "古いスキル")
@@ -366,7 +370,7 @@ class RuleTest(Base):
     def test_a_missing_third_skill_is_placed_without_touching_the_others(self):
         # 前の版で2つだけ置いた所：足りないスキル（session-recall）だけを置き、前からある2つは変えない
         for n in ("task-start", "task-handoff"):
-            self.write(os.path.join(self.repo, ".claude", "skills", n, "SKILL.md"), "session-tasks.json を引く")
+            self.write(os.path.join(self.repo, ".claude", "skills", n, "SKILL.md"), "session-tasks.json を引く。サブタスクを書く")
         self.assertIn("skills", self.missing(self.repo))
         _, placed, kept = taskprep.place_skills(self.repo, tasks_root_display="~/tasks", claude_dir=self.claude)
         self.assertEqual((placed, kept), (["session-recall"], ["task-start", "task-handoff"]))

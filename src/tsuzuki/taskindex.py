@@ -13,6 +13,7 @@ from tsuzuki.places import place_id_for
 from tsuzuki.privacy import os_error_text
 from tsuzuki.retention import iso_utc
 from tsuzuki.store import get_meta, set_meta
+from tsuzuki.taskcurrent import drop_current_task, rename_current_task
 from tsuzuki.tasks import (
     SHARED_DIR, TASK_MD, created_from_name, discover_tasks, is_task_dir_name, list_task_files, parse_task_md,
     ref_paths, task_title,
@@ -217,11 +218,13 @@ def forget_task(conn, name: str, path: str) -> None:
 def move_task(conn, old: str, new: str, old_path: str) -> None:
     """名前を変えたタスクの台帳を付け替える（フォルダーの名前を変えた後）。1回の書き込みで、手で足した・外した記録
     （task_overrides）と資料の印（task_pins）を新しい名前に移し（新しい名前に同じ組の古い記録があれば、移した記録で
-    置き換える）、前の名前の行・会話との結び付き・前のフォルダーの資料を消す。新しい名前の行と資料は refresh_task で入れる。"""
+    置き換える）、今のタスクの印も移し、前の名前の行・会話との結び付き・前のフォルダーの資料を消す。新しい名前の行と
+    資料は refresh_task で入れる。"""
     with conn:
         conn.execute("UPDATE OR REPLACE task_overrides SET task = ? WHERE task = ?", (new, old))
         conn.execute("UPDATE OR REPLACE task_pins SET task = ? WHERE task = ?", (new, old))
         conn.execute("UPDATE task_md_versions SET task = ? WHERE task = ?", (new, old))
+        rename_current_task(conn, old, new)
         _delete_task_rows(conn, old, old_path, keep_overrides=True)
 
 
@@ -231,8 +234,8 @@ def _drop_task(conn, name: str, path: Optional[str], *, keep_overrides: bool = F
 
 
 def _delete_task_rows(conn, name: str, path: Optional[str], *, keep_overrides: bool) -> None:
-    """タスクの行・会話との結び付き・（keep_overrides でなければ）手で直した記録と資料の印と task.md の版・
-    path の下の資料を消す。
+    """タスクの行・会話との結び付き・（keep_overrides でなければ）手で直した記録と資料の印と task.md の版と
+    今のタスクの印・path の下の資料を消す。
     書き込みの区切り（with conn）は呼び出し側が持つ。"""
     conn.execute("DELETE FROM tasks WHERE name = ?", (name,))
     conn.execute("DELETE FROM task_sessions WHERE task = ?", (name,))
@@ -240,6 +243,7 @@ def _delete_task_rows(conn, name: str, path: Optional[str], *, keep_overrides: b
         conn.execute("DELETE FROM task_overrides WHERE task = ?", (name,))
         conn.execute("DELETE FROM task_pins WHERE task = ?", (name,))
         conn.execute("DELETE FROM task_md_versions WHERE task = ?", (name,))
+        drop_current_task(conn, name)
     if path:
         low, high = _bounds(path)
         conn.execute("DELETE FROM documents WHERE path >= ? AND path < ?", (low, high))

@@ -1,6 +1,7 @@
 """タスクのフォルダーへ書き込む唯一のコード。
 
-書くのは「新しいタスクのフォルダーと task.md」と「既存の task.md の見出し情報の行と待っていることの欄」だけ。
+書くのは「新しいタスクのフォルダーと task.md」と「既存の task.md の見出し情報の行と待っていることの欄」と、
+サブタスクの節の1行（箱の印を変える、末尾に1行足す。節がなければ節を作る）だけ。
 画面の設定から変えるのは title / ticket / repo / workspace の行と、題が変わったときの本文の見出しと、短い名前を
 変えたときの former_names の行（前のフォルダー名を足す）だけ。短い名前を変えたときは、フォルダーの名前も変える（下）。
 あとは、頼まれたときにタスクのフォルダーか、その中の1つのファイルをゴミ箱へ動かす（消さずに、動かすだけ）ことと、ほかの場所の資料を
@@ -18,6 +19,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
+from tsuzuki import subtasks as ST
 from tsuzuki.pathguard import is_inside
 from tsuzuki.privacy import os_error_text
 from tsuzuki.tasks import (_FENCE, _H1, _H2, STAGES, TASK_MD, created_from_name, format_former_names, is_task_dir_name,
@@ -104,7 +106,8 @@ def render_task_md(*, title: str, ticket: Optional[str], repo: Optional[str], cr
         repo_line += "\nworkspace: %s" % workspace
     return (
         "---\ntitle: %s\n%s\nstage: %s\nwaiting: false\n%s\ncreated: %s\nupdated: %s\n---\n"
-        "# %s\n\n## 目的\n\n## 現在地\n\n## 次の一手\n\n## 待っていること\nなし\n\n## 決めたこと\n\n## 資料\n"
+        "# %s\n\n## 目的\n\n## サブタスク\n\n## 現在地\n\n## 次の一手\n\n## 待っていること\nなし\n\n## 決めたこと\n\n"
+        "## 資料\n"
     ) % (title, ticket_line, STAGES[0], repo_line, created, updated, title)
 
 
@@ -366,6 +369,37 @@ def set_waiting(task_md: Path, tasks_root: Path, *, waiting: bool, reason: Optio
         new = _rewrite(text, {"waiting": "true" if waiting else "false"})
         return new if content is None else replace_section(new, WAITING_SECTION, content)
     _edit(task_md, tasks_root, transform, expect_mtime=expect_mtime, expect_size=expect_size, claude_dir=claude_dir)
+
+
+def set_subtask_state(task_md: Path, tasks_root: Path, *, index: int, state: str, expect_text: str,
+                      expect_mtime: Optional[float] = None, expect_size: Optional[int] = None,
+                      claude_dir: Optional[Path] = None) -> None:
+    """「## サブタスク」の index 番目の行の箱を state の印にする（その1行だけ。箱がなければ足す）。カードを出した
+    ときの時刻と大きさが違うか、その行の文が expect_text と違えば CHANGED（書かない）。"""
+    if state not in ST.STATES:
+        raise TaskWriteError("サブタスクの状態が正しくありません: %s" % state)
+
+    def transform(text: str) -> str:
+        try:
+            return ST.set_state(text, index, state, expect_text)
+        except ST.SubtaskMismatch:
+            raise TaskWriteError(CHANGED)
+    _edit(task_md, tasks_root, transform, expect_mtime=expect_mtime, expect_size=expect_size, claude_dir=claude_dir)
+
+
+def add_subtask(task_md: Path, tasks_root: Path, *, text: str, expect_mtime: Optional[float] = None,
+                expect_size: Optional[int] = None, claude_dir: Optional[Path] = None) -> None:
+    """「## サブタスク」の節の末尾に「- [ ] text」を1行足す（節がなければ「## 目的」の節の次に作る）。text は1行で、
+    前後の空白を除いて ST.MAX_TEXT 字まで。"""
+    title = text.strip()
+    if not title:
+        raise TaskWriteError("サブタスクの文を入れてください")
+    if _CONTROL.search(title):
+        raise TaskWriteError("サブタスクに改行や制御文字は使えません")
+    if len(title) > ST.MAX_TEXT:
+        raise TaskWriteError("サブタスクは %d 字までにしてください" % ST.MAX_TEXT)
+    _edit(task_md, tasks_root, lambda body: ST.add_subtask(body, title), expect_mtime=expect_mtime,
+          expect_size=expect_size, claude_dir=claude_dir)
 
 
 def _expand_home(value: str, home: str) -> str:

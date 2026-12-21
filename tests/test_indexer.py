@@ -459,6 +459,7 @@ class IndexerTest(unittest.TestCase):
                               (sid(1),))
             set_meta(self.conn, "scan:999", "1")
             set_meta(self.conn, "now_seen", '{"x": 1}')  # 見たこと（記録から作り直せないので残す）
+            set_meta(self.conn, "task_current", "2026-11-20-a")  # 今のタスク（同じく残す）
         rep = self.run_update(full=True)
         self.assertEqual(rep.files_ingested, 1)  # 消したセッションは取り込まない
         self.assertEqual(self.session_ids(), [sid(1)])
@@ -467,6 +468,7 @@ class IndexerTest(unittest.TestCase):
         self.assertEqual(count(self.conn, "tombstones"), 1)
         self.assertIsNone(get_meta(self.conn, "scan:999"))
         self.assertEqual(get_meta(self.conn, "now_seen"), '{"x": 1}')
+        self.assertEqual(get_meta(self.conn, "task_current"), "2026-11-20-a")
         self.assertEqual(get_meta(self.conn, "schema_version"), str(SCHEMA_VERSION))
         if get_meta(self.conn, "fts") == "trigram":
             self.conn.execute("INSERT INTO messages_fts(messages_fts) VALUES ('integrity-check')")

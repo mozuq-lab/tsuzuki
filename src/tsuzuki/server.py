@@ -35,6 +35,9 @@ from typing import Any, BinaryIO, Callable, Dict, FrozenSet, Iterator, List, Opt
 from urllib.parse import parse_qs, unquote
 
 from tsuzuki import focus as focusing, now as present, taskprep, taskversions, taskviews, ui_now, ui_render, ui_tasks, views, workfile
+from tsuzuki import ui_board
+from tsuzuki.subtasks import STATE_LABELS as SUBTASK_LABELS, STATES as SUBTASK_STATES
+from tsuzuki.taskcurrent import current_task, drop_current_task, set_current_task
 from tsuzuki.config import (Config, ConfigError, normalize_tasks_root_input, normalize_ticket_url, read_config,
                             resolve_tasks_root, write_tasks_root, write_ticket_url)
 from tsuzuki.export import display_path, readme_is_current, rule_line, template_text
@@ -55,9 +58,9 @@ from tsuzuki.taskpins import add_pin, remove_pin, task_pins
 from tsuzuki.taskrename import current_path, rewrite_doc_links
 from tsuzuki.taskstart import start_dir
 from tsuzuki.tasks import SHARED_DIR, TASK_MD, is_task_dir_name, parse_task_md, stage_label, task_title, within
-from tsuzuki.taskwrite import (CHANGED, TaskWriteError, copy_into_task, create_task, place_tasks_readme, rename_task,
-                                renamed_folder_name, set_fields, set_waiting, short_name_of, trash_task, trash_task_file,
-                                update_settings)
+from tsuzuki.taskwrite import (CHANGED, TaskWriteError, add_subtask, copy_into_task, create_task, place_tasks_readme,
+                                rename_task, renamed_folder_name, set_fields, set_subtask_state, set_waiting, short_name_of,
+                                trash_task, trash_task_file, update_settings)
 from tsuzuki.workspace import WorkspaceError, ensure_self_first
 
 TOKEN_FILE = "token"
@@ -139,6 +142,9 @@ CANNOT_WRITE = "task.md を書けませんでした: %s"
 NOT_A_PLACE = "リポジトリは場所の一覧から選んでください"
 TASK_MADE = "タスクを作りました"
 STAGE_SET = "段階を「%s」にしました"
+SUBTASK_SET = "サブタスクを「%s」にしました"
+SUBTASK_ADDED = "サブタスクを足しました"
+CURRENT_SET = {True: "今のタスクにしました", False: "今のタスクから外しました"}
 WAITING_SET = {True: "待ちにしました", False: "待ちを解きました"}
 SETTINGS_SET = "設定を変えました"
 # ワークスペースの folders の先頭に "." を足した結果。TASK_MADE・SETTINGS_SET・RENAMED の文の後ろに続ける
@@ -355,18 +361,24 @@ class App:
             self.progress = (done, total)
 
     def status(self) -> Dict[str, Any]:
-        """/api/status の中身。知らせ（形式・記録の場所）は台帳の meta から読む（tsuzuki index の分も出る）。"""
+        """/api/status の中身。知らせ（形式・記録の場所）と今のタスクは台帳の meta から読む（tsuzuki index の分も出る）。"""
         with self.lock:
             running, progress, report, error = self.running, self.progress, self.last_report, self.last_error
         with self.connect() as conn:
             meta = {key: get_meta(conn, key) or None for key in ("last_update_at", "format_warning", "source_warning")}
             counts = views.ledger_counts(conn)
             items = self.now_items(conn, live_sessions(self.claude_dir), self.reload_seen(conn))
+            current = current_task(conn)
+            found = conn.execute("SELECT title, stage FROM tasks WHERE name = ?", (current,)).fetchone() if current else None
         return {"last_update_at": meta["last_update_at"],
                 "indexing": {"done": progress[0], "total": progress[1]} if running and progress else None,
                 "format_warning": meta["format_warning"], "source_warning": meta["source_warning"],
                 "errors": [error] if error else list(report.errors) if report else [], "counts": counts,
-                "now": {"turn": present.turn_count(items), "sig": present.signature(items)}}
+                "now": {"turn": present.turn_count(items), "sig": present.signature(items)},
+                # 今のタスク（上の帯のボタン。完了したタスクなら、開くときに状況を「すべて」にする）。台帳にない
+                # タスクなら出さない
+                "task_current": {"name": current, "title": found[0],
+                                 "status": "done" if found[1] == "完了" else "open"} if found else None}
 
     # 検索
 
@@ -875,13 +887,21 @@ def _frag_task_filters(app: App, conn: sqlite3.Connection, _: None, p: _Params) 
 
 def _frag_tasks(app: App, conn: sqlite3.Connection, _: None, p: _Params) -> str:
     """タスクの一覧。place は場所の ID で、ui_tasks.NO_PLACE_ID なら場所のないタスク。task は選んでいるタスク。"""
+    return ui_tasks.frag_task_list(_task_rows(app, conn, p), selected=p.text("task") or None, status=_task_status(p))
+
+
+def _frag_task_board(app: App, conn: sqlite3.Connection, _: None, p: _Params) -> str:
+    """タスクのボード。並べるタスクは一覧（_frag_tasks）と同じ。"""
+    return ui_board.frag_task_board(_task_rows(app, conn, p), status=_task_status(p))
+
+
+def _task_rows(app: App, conn: sqlite3.Connection, p: _Params) -> List[taskviews.TaskRow]:
+    """一覧とボードのタスク：状況（status）と場所（place。ui_tasks.NO_PLACE_ID なら場所のないタスク）で絞る。"""
     status, place = _task_status(p), p.number("place")
     live = app.live()
     if place == ui_tasks.NO_PLACE_ID:
-        rows = [r for r in taskviews.list_tasks(conn, status=status, live=live) if r.place_id is None]
-    else:
-        rows = taskviews.list_tasks(conn, status=status, place_id=place, live=live)
-    return ui_tasks.frag_task_list(rows, selected=p.text("task") or None, status=status)
+        return [r for r in taskviews.list_tasks(conn, status=status, live=live) if r.place_id is None]
+    return taskviews.list_tasks(conn, status=status, place_id=place, live=live)
 
 
 def _frag_task(app: App, conn: sqlite3.Connection, name: str, p: _Params) -> str:
@@ -1039,6 +1059,7 @@ _FRAGMENTS = {
     "/frag/conversation/": ("session", _frag_conversation), "/frag/orphans/": ("number", _frag_orphans),
     "/frag/place/": ("number", _frag_place), "/frag/doc/": ("number", _frag_doc),
     "/frag/task-filters": (None, _frag_task_filters), "/frag/tasks": (None, _frag_tasks),
+    "/frag/task-board": (None, _frag_task_board),
     "/frag/task/": ("task", _frag_task), "/frag/new-task": (None, _frag_new_task),
     "/frag/task-file/": ("task", _frag_task_file), "/frag/task-diff/": ("task", _frag_task_diff),
     "/frag/task-settings/": ("task", _frag_task_settings), "/frag/now": (None, _frag_now),
@@ -1198,6 +1219,40 @@ def _api_task_stage(app: App, data: Dict[str, Any]) -> Dict[str, Any]:
     task, stage = _task_text(data, "task"), _task_text(data, "stage")
     mtime, size = _task_stamp(data)
     return _set_task_fields(app, task, {"stage": stage}, mtime, size, STAGE_SET % stage_label(stage))
+
+
+def _api_task_subtask(app: App, data: Dict[str, Any]) -> Dict[str, Any]:
+    """サブタスクの行を書く。op が state なら index 番目の行の箱を state にし（text はカードに出した文。行の文が
+    違えば書かない）、add なら text の1行を節の末尾に足す。どちらも段階と同じく、カードの task.md の時刻と大きさを送る。"""
+    task, op = _task_text(data, "task"), _task_text(data, "op")
+    text = _task_text(data, "text")
+    mtime, size = _task_stamp(data)
+    if op == "add":
+        return _write_task_md(app, task, lambda md, root: add_subtask(
+            md, root, text=text, expect_mtime=mtime, expect_size=size, claude_dir=app.claude_dir), SUBTASK_ADDED)
+    if op != "state":
+        raise _HttpError(400, BAD_REQUEST % "op")
+    index, state = _id_field(data, "index"), _task_text(data, "state")
+    if state not in SUBTASK_STATES:
+        raise _HttpError(400, BAD_REQUEST % "state")
+    return _write_task_md(app, task, lambda md, root: set_subtask_state(
+        md, root, index=index, state=state, expect_text=text, expect_mtime=mtime, expect_size=size,
+        claude_dir=app.claude_dir), SUBTASK_SET % SUBTASK_LABELS[state])
+
+
+def _api_task_current(app: App, data: Dict[str, Any]) -> Dict[str, Any]:
+    """今のタスクにする（on）・外す。台帳（meta）だけに書く。外すのは、今のタスクがそのタスクのときだけ（ほかの窓で
+    選び直していれば、そのまま）。"""
+    task, on = _task_text(data, "task"), _task_flag(data, "on")
+    with update_lock(app.ledger_dir), app.connect() as conn:
+        if on:
+            if _task_folder(conn, task) is None:
+                return _task_failed(UNKNOWN_TASK)
+            set_current_task(conn, task)
+        else:
+            with conn:
+                drop_current_task(conn, task)
+    return _task_done(CURRENT_SET[on])
 
 
 def _api_task_waiting(app: App, data: Dict[str, Any]) -> Dict[str, Any]:
@@ -1765,6 +1820,7 @@ _ACTIONS = {"/api/resume": _api_resume, "/api/open": _api_open, "/api/open-place
             "/api/open-task": _api_open_task, "/api/open-task-file": _api_open_task_file,
             "/api/reindex": _api_reindex, "/api/task-new": _api_task_new, "/api/task-stage": _api_task_stage,
             "/api/task-waiting": _api_task_waiting, "/api/task-settings": _api_task_settings,
+            "/api/task-subtask": _api_task_subtask, "/api/task-current": _api_task_current,
             "/api/task-link": _api_task_link, "/api/ticket-url": _api_ticket_url,
             "/api/tasks-root": _api_tasks_root, "/api/tasks-readme": _api_tasks_readme,
             "/api/task-prep": _api_task_prep,
