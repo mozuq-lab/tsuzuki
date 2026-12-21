@@ -1219,6 +1219,8 @@ const ACTIONS = {
   "copy-picked": (button) => copyPicked(button),
   "task-pin": (button) => pinDoc(button),
   "task-file-trash": (button) => trashTaskFile(button),
+  "doc-conversation": (button) => toggleDocConversation(button),
+  "doc-conversation-start": (button) => startDocConversation(button),
   "dir-toggle": (row) => toggleDir(row),
   "bundle-more": (button) => toggleMore(button),
   "new-task": () => openNewTask(),
@@ -2094,6 +2096,7 @@ function cancelForm(button) {
   const form = button.closest("form");
   if (!form) return;
   if (form.id === "task-settings") load("detail", detailUrl(state), true);
+  else if (form.classList.contains("doc-conv-form")) form.remove(); // 画面が作った欄は、閉じたら消す
   else form.hidden = true;
 }
 
@@ -2282,7 +2285,85 @@ async function startConversation(button) {
   else toast(answer.message);
 }
 
-// 「ゴミ箱に入れる」：確かめてから、タスクのフォルダーをゴミ箱へ動かす。動かせたら一覧に戻る
+// 「この資料で新しい会話」：行の下に、依頼（ボタンの data-prompt。書き換えられる）・モデル・
+// 開き方のボタンの欄を作る（もう一度押すか「閉じる」で消す）。欄はサーバーの断片ではなく、ここで作る
+const DOC_HOW_LABELS = { "vscode": "VS Code", "vscode-terminal": "VS Code のターミナル", "terminal": "Terminal",
+  "copy": "コマンドをコピー" };
+const DOC_MODELS = [["", "指定しない"], ["sonnet", "sonnet"], ["opus", "opus"], ["haiku", "haiku"]];
+const DOC_PROMPT_MAX = 2000;
+
+function toggleDocConversation(button) {
+  const card = button.closest(".task-card");
+  const row = button.closest(".doc");
+  if (!card || !row) return;
+  const next = row.nextElementSibling;
+  if (next && next.classList.contains("doc-conv-form")) {
+    next.remove();
+    return;
+  }
+  const form = document.createElement("form");
+  form.className = "doc-conv-form";
+  form.dataset.path = button.dataset.path;
+  const label = (text, field) => {
+    const box = document.createElement("label");
+    const span = document.createElement("span");
+    span.textContent = text;
+    box.append(span, field);
+    return box;
+  };
+  const input = document.createElement("input");
+  input.name = "prompt";
+  input.type = "text";
+  input.maxLength = DOC_PROMPT_MAX;
+  input.value = button.dataset.prompt || ""; // 初めの依頼はサーバーが作る（@ の形も）
+  const select = document.createElement("select");
+  select.name = "model";
+  for (const [value, text] of DOC_MODELS) select.add(new Option(text, value));
+  const buttons = document.createElement("div");
+  buttons.className = "btns";
+  for (const how of (card.dataset.hows || "").split(",").filter((h) => h in DOC_HOW_LABELS)) {
+    const go = document.createElement("button");
+    go.type = "button";
+    go.className = "btn";
+    go.dataset.action = "doc-conversation-start";
+    go.dataset.how = how;
+    go.textContent = DOC_HOW_LABELS[how];
+    buttons.append(go);
+  }
+  const close = document.createElement("button");
+  close.type = "button";
+  close.className = "btn";
+  close.dataset.action = "form-cancel";
+  close.textContent = "閉じる";
+  buttons.append(close);
+  const note = document.createElement("div");
+  note.className = "tiny";
+  note.textContent = "VS Code のパネルでは、モデルを選べません";
+  form.append(label("依頼", input), label("モデル", select), buttons, note);
+  row.after(form);
+  input.focus();
+}
+
+async function startDocConversation(button) {
+  const card = button.closest(".task-card");
+  const form = button.closest(".doc-conv-form");
+  if (!card || !form || busyWriting()) return;
+  const how = button.dataset.how;
+  const body = { task: card.dataset.task, path: form.dataset.path, how: how, prompt: form.elements.prompt.value,
+    model: form.elements.model.value };
+  writing = true;
+  let answer;
+  try {
+    answer = await postWrite("/api/task-doc-conversation", body);
+  } finally {
+    writing = false;
+  }
+  if (!answer) return;
+  if (answer.ok && how === "copy" && answer.command) copyText(answer.command);
+  else toast(answer.message);
+  if (answer.ok) form.remove();
+}
+
 // 片付け候補のファイルを1つゴミ箱へ（確かめてから）。動かしたら、カードと一覧を取り直す
 function trashTaskFile(button) {
   const card = button.closest(".task-card");
@@ -2291,6 +2372,7 @@ function trashTaskFile(button) {
   askToContinue(button.dataset.confirm, () => sendTask("/api/task-file-trash", body));
 }
 
+// 「ゴミ箱に入れる」：確かめてから、タスクのフォルダーをゴミ箱へ動かす。動かせたら一覧に戻る
 function trashTask(button) {
   const card = button.closest(".task-card");
   if (!card) return;
@@ -2344,6 +2426,8 @@ function onSubmit(event) {
   } else if (form.id === "tasks-root") {
     event.preventDefault();
     saveTasksRoot(form, false);
+  } else if (form.classList.contains("doc-conv-form")) {
+    event.preventDefault(); // Enter で送らない（開き方はボタンで選ぶ）
   }
 }
 

@@ -25,7 +25,7 @@ MAKE_DEMO = ROOT / "scripts" / "make_demo.py"
 # 断片の data-action（タスクの操作を含む）。app.js はすべてを受け持つ
 ACTIONS = {"resume", "copy", "conversation", "card", "hit", "children", "forks", "orphans", "open-doc", "open-place", "docs",
            "fold", "read-more", "task-stage", "task-waiting", "task-settings", "copy-picked", "task-unlink", "task-conversation",
-           "new-task", "task-open", "task-link", "task-trash", "task-file-trash", "task-copy-doc", "form-cancel", "ticket-url-edit",
+           "new-task", "task-open", "task-link", "task-trash", "task-file-trash", "doc-conversation", "doc-conversation-start", "task-copy-doc", "form-cancel", "ticket-url-edit",
            "tasks-root-edit", "tasks-readme", "task-prep", "open-task", "dir-toggle", "bundle-more", "task-pin",
            "now-focus", "now-seen", "open-task-file", "find"}
 # URL の # に残す状態の鍵（qdays・role・order は検索の期間・発言者・並び順。task と status はタスクの選択と状況）

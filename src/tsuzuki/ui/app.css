@@ -871,6 +871,14 @@ mark.find.cur { background: var(--find-current); box-shadow: 0 0 0 1px var(--fin
 .tag.missing { color: var(--gone-text); }
 .tag.copied { color: var(--accent); }
 .tag.cleanup { padding: 0 .25rem; border-radius: 4px; color: var(--warn-text); background: var(--warn-bg); }  /* 片付け候補 */
+.task-card .doc-conv { flex: none; margin-left: .35rem; padding: 0 .3rem; border: 1px solid var(--border); border-radius: 5px; background: var(--bg-primary); font-size: .85em; cursor: pointer; visibility: hidden; }
+.task-card .doc:hover .doc-conv, .task-card .doc:focus-within .doc-conv { visibility: visible; }  /* 行に乗せたときだけ */
+.task-card .doc-conv:hover { border-color: var(--accent); }
+.doc-conv-form { display: grid; gap: .35rem; margin: .2rem 0 .5rem 1.5rem; padding: .5rem .7rem; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-primary); }
+.doc-conv-form label { display: grid; grid-template-columns: 4em minmax(0, 1fr); align-items: center; gap: .5rem; }
+.doc-conv-form label > span { font-size: calc(11px * var(--text-scale)); color: var(--text-secondary); }
+.doc-conv-form input, .doc-conv-form select { min-width: 0; border: 1px solid var(--border); border-radius: 6px; padding: .15rem .4rem; background: var(--bg-secondary); }
+.doc-conv-form .btns { justify-content: flex-start; }
 .task-card .doc .rl, .task-card .doc .tm, .task-card .doc .sz { font-size: calc(11px * var(--text-scale)); color: var(--text-secondary); }
 .task-card .doc .tm, .task-card .doc .sz { text-align: right; font-variant-numeric: tabular-nums; }
 .pick { flex: none; margin: 0; }

@@ -235,6 +235,7 @@ class TaskSettingsTest(unittest.TestCase):
         self.assertEqual(cfg.tasks_root, "~/tasks")
         self.assertIsNone(cfg.ticket_url)
         self.assertEqual(cfg.new_conversation_prompt, "@{task_md} を読んで、次の一手から進めてください。")
+        self.assertEqual(cfg.doc_conversation_prompt, "@{doc} を読んで、書かれている作業を進めてください。")
         self.assertEqual(cfg.default_branches, ["main", "master", "develop"])
         self.assertEqual(cfg.cleanup_patterns, ["*.orig", "*.rej", "*.bak", "*.tmp", "*.old", "*~", "*before-*",
                                                 "*.before.*"])
@@ -269,6 +270,7 @@ class TaskSettingsTest(unittest.TestCase):
     def test_task_settings_are_validated(self):
         for data in ({"ticket_url": "https://example.com/issues/"}, {"new_conversation_prompt": "続けて"},
                      {"default_branches": "main"}, {"default_branches": ["main", 1]}, {"tasks_root": ""},
+                     {"doc_conversation_prompt": "読んで"}, {"doc_conversation_prompt": 1},
                      {"cleanup_patterns": "*.bak"}, {"cleanup_patterns": ["*.bak", ""]}):
             self.write_config(data)
             with self.assertRaises(ConfigError, msg=str(data)):

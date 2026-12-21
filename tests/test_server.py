@@ -1795,7 +1795,7 @@ class TaskServerTest(ServerCase):
         card = self.frag("/frag/task/2026-11-20-a")
         st = os.stat(self.task_md)
         self.assertEqual(self.card_stamp(card), (st.st_mtime, st.st_size))
-        self.assertIn('<div class="task-card" data-task="2026-11-20-a" data-mtime="%r" data-size="%d">'
+        self.assertIn('<div class="task-card" data-task="2026-11-20-a" data-mtime="%r" data-size="%d" data-hows="vscode,copy">'
                       % (st.st_mtime, st.st_size), card)
         self.assertIn('data-copy="@%s"' % self.task_md, card)
         self.assertIn('data-action="task-conversation" data-how="vscode"', card)
@@ -2320,6 +2320,42 @@ class TaskServerTest(ServerCase):
         copy = self.action("/api/task-conversation", {"task": "2026-11-20-a", "how": "copy"}).json()
         self.assertEqual(copy["command"], "cd %s && claude '@%s を読んで、次の一手から進めてください。'"
                          % (self.proj, self.task_md))
+        self.assertEqual(len(self.calls), 1)
+
+    def test_task_doc_conversation(self):
+        # カードの資料か作業用のファイルを読む依頼で始める。依頼は書き換えられ、モデルは決まった名前だけ
+        task = "2026-11-20-a"
+        folder = os.path.join(self.tasks_root, task)
+        write_file(os.path.join(folder, "research.md"), "# 調査\n")
+        write_file(os.path.join(folder, "api", "login.http"), "GET /\n")
+        self.reindex(tasks_root=Path(self.tasks_root))
+        card = self.frag("/frag/task/" + task)
+        self.assertIn('data-prompt="@%s を読んで、書かれている作業を進めてください。"' % os.path.join(folder, "research.md"),
+                      card)
+        self.assertIn('data-hows="vscode,copy"', card)
+        doc, http = os.path.join(folder, "research.md"), os.path.join(folder, "api", "login.http")
+        for path in (doc, http):
+            self.assertIn('data-action="doc-conversation" data-path="%s"' % path, card)
+        body = {"task": task, "path": doc, "how": "copy", "prompt": " @%s を読んで、まとめて " % doc, "model": "opus"}
+        copy = self.action("/api/task-doc-conversation", body).json()
+        self.assertEqual((copy["ok"], copy["command"]),
+                         (True, "cd %s && claude --model opus '@%s を読んで、まとめて'" % (self.proj, doc)))
+        copy = self.action("/api/task-doc-conversation", dict(body, path=http, model="")).json()
+        self.assertEqual(copy["command"], "cd %s && claude '@%s を読んで、まとめて'" % (self.proj, doc))
+        r = self.action("/api/task-doc-conversation", dict(body, how="terminal")).json()
+        self.assertEqual(r["message"], "Terminal で新しい会話を始めました")
+        self.assertIn("claude --model opus", self.calls[-1][2])
+        # カードにないファイル・空の依頼・長すぎる依頼・改行は断る。モデルの名前が違えば 400
+        for change, message in ((dict(path=self.md_path), server.NOT_TASK_DOC),
+                                (dict(path=os.path.join(folder, "task.md") + "x"), server.NOT_TASK_DOC),
+                                (dict(prompt="  "), server.EMPTY_PROMPT),
+                                (dict(prompt="あ" * (server.DOC_PROMPT_CHARS + 1)), server.LONG_PROMPT),
+                                (dict(prompt="読んで\nrm -rf ~"), server.CONTROL_IN_PROMPT),
+                                (dict(task="2026-99-99-x"), "台帳にないタスクです")):
+            with self.subTest(change=change):
+                answer = self.action("/api/task-doc-conversation", dict(body, **change)).json()
+                self.assertEqual((answer["ok"], answer["message"]), (False, message))
+        self.assertEqual(self.action("/api/task-doc-conversation", dict(body, model="gpt")).status, 400)
         self.assertEqual(len(self.calls), 1)
 
     def test_task_conversation_in_a_workspace(self):

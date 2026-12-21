@@ -15,7 +15,7 @@ from tsuzuki.config import Config
 from tsuzuki.resume import (PANEL_MOVED, ActionOutcome, applescript_quote, is_session_id, open_document, open_file, open_folder, open_place, resume,
                            resume_command, resume_cwd, run_steps, terminal_steps, vscode_steps, conversation_prompt,
                            new_conversation_command, vscode_new_steps, terminal_new_steps, start_conversation,
-                           NO_WORKSPACE)
+                           NO_WORKSPACE, NO_MODEL_IN_PANEL, claude_new, doc_prompt)
 from tsuzuki.sources.live import LiveSession
 from tsuzuki.vscode_ext import EXTENSION_ID, NOT_INSTALLED, Editor, VSCodeTerminal
 from tests.fixtures import make_ledger
@@ -519,6 +519,19 @@ class NewConversationTest(unittest.TestCase):
         self.assertEqual(new_conversation_command("/Users/me/dev/web app", "@/x/task.md を読んで"),
                          "cd '/Users/me/dev/web app' && claude '@/x/task.md を読んで'")
 
+    def test_doc_prompt_and_model(self):
+        # 資料から始める会話：@{doc} は資料の @ の形、@ のない {doc} はパス。モデルは決まった名前だけを --model に
+        self.assertEqual(doc_prompt("@{doc} を読んで、書かれている作業を進めてください。", "/t/a b/plan.md"),
+                         '@"/t/a b/plan.md" を読んで、書かれている作業を進めてください。')
+        self.assertEqual(doc_prompt("{doc} と @{doc} と {task_md}", "/t/a/x.http"), "/t/a/x.http と @/t/a/x.http と {task_md}")
+        self.assertEqual(claude_new("読んで; rm -rf ~", "opus"), "claude --model opus '読んで; rm -rf ~'")
+        self.assertEqual(claude_new("読んで"), "claude '読んで'")
+        for bad in ("gpt", "opus; rm", ""):
+            with self.subTest(model=bad), self.assertRaises(ValueError):
+                claude_new("読んで", bad)
+        self.assertEqual(new_conversation_command("/r", "x", "haiku"), "cd /r && claude --model haiku x")
+        self.assertIn(applescript_quote("cd /r && claude --model sonnet x"), terminal_new_steps("/r", "x", "sonnet")[0][2])
+
     def test_vscode_steps_encode_prompt(self):
         steps = vscode_new_steps("/r", "@/x y/task.md を読んで", "Visual Studio Code")
         self.assertEqual(steps[0], ["open", "-a", "Visual Studio Code", "/r"])
@@ -556,6 +569,15 @@ class NewConversationTest(unittest.TestCase):
             self.assertEqual(out.command, new_conversation_command(
                 repo, conversation_prompt(cfg.new_conversation_prompt, task_md)))
             self.assertEqual(len(calls), 2)
+            # 依頼とモデルを渡せば、雛形の代わりにそれで始める。パネル（vscode）はモデルを使わず、そう添える
+            out = start_conversation(conn, "2026-11-20-a", "copy", cfg=cfg, prompt="@/x/plan.md を読んで", model="opus")
+            self.assertEqual(out.command, new_conversation_command(repo, "@/x/plan.md を読んで", "opus"))
+            out = start_conversation(conn, "2026-11-20-a", "vscode", cfg=cfg, runner=fake_runner, sleep=lambda s: None,
+                                     prompt="読んで", model="opus")
+            self.assertEqual(out.message, "VS Code で新しい会話を開きました" + NO_MODEL_IN_PANEL)
+            self.assertNotIn("opus", " ".join(calls[-1]))
+            self.assertFalse(start_conversation(conn, "2026-11-20-a", "copy", cfg=cfg, model="gpt").ok)
+            del calls[2:]
             shutil.rmtree(repo)
             out = start_conversation(conn, "2026-11-20-a", "copy", cfg=cfg, runner=fake_runner)
             self.assertTrue(out.command.startswith("cd " + shlex.quote(task_dir)))

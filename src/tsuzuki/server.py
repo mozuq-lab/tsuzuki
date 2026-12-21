@@ -40,8 +40,8 @@ from tsuzuki.config import (Config, ConfigError, normalize_tasks_root_input, nor
 from tsuzuki.export import display_path, readme_is_current, rule_line, template_text
 from tsuzuki.privacy import os_error_text
 from tsuzuki.indexer import UpdateReport, update, update_lock
-from tsuzuki.resume import (ActionOutcome, is_session_id, open_document, open_file, open_folder, open_place, resume,
-                            start_conversation)
+from tsuzuki.resume import (MODELS, ActionOutcome, is_session_id, open_document, open_file, open_folder, open_place,
+                            resume, start_conversation)
 from tsuzuki.vscode_ext import VSCodeTerminal, requests_dir
 from tsuzuki.retention import iso_utc
 from tsuzuki.search import (DEFAULT_TARGETS, MAX_TERM_CHARS, MAX_TERMS, ORDERS, RESULT_LIMIT, TARGETS, DocHit,
@@ -166,6 +166,11 @@ SEEN_SET = "見たことにしました"
 SEEN_STALE = "この会話の状態が変わりました。読み直します"
 SEEN_BUSY = "台帳がふさがっていて、書けませんでした。少し待ってから、もう一度押してください"
 NOT_TASK_DOC = "このタスクの資料・作業用のファイルではありません"
+DOC_PROMPT_CHARS = 2000  # 資料から始める会話の依頼の長さの上限
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")  # 依頼に入れない文字（改行を含む。taskwrite と同じ）
+EMPTY_PROMPT = "依頼が空です"
+LONG_PROMPT = "依頼は %d 字までにしてください" % DOC_PROMPT_CHARS
+CONTROL_IN_PROMPT = "依頼に改行や制御文字は使えません"
 NOT_CLEANUP = "このタスクのカードに、片付け候補として並んでいるファイルではありません"
 FILE_TRASHED = "%s をゴミ箱に入れました。戻すときは、Finder でゴミ箱からタスクのフォルダーへドラッグしてください"
 TASK_STATUSES = ("open", "done", "all")  # 一覧と左の状況の絞り込み（空は open）
@@ -891,7 +896,7 @@ def _frag_task(app: App, conn: sqlite3.Connection, name: str, p: _Params) -> str
         raise _HttpError(404, NOT_FOUND)
     return ui_tasks.frag_task_card(detail, resume_default=cfg.resume_default, home=app.home,
                                    vscode_terminal=app.vscode_terminal().installed(),
-                                   prep=_card_prep(app, conn, name))
+                                   prep=_card_prep(app, conn, name), doc_prompt=cfg.doc_conversation_prompt)
 
 
 def _frag_task_file(app: App, conn: sqlite3.Connection, name: str, p: _Params) -> str:
@@ -1632,6 +1637,38 @@ def _api_task_conversation(app: App, data: Dict[str, Any]) -> Dict[str, Any]:
     return answer
 
 
+def _api_task_doc_conversation(app: App, data: Dict[str, Any]) -> Dict[str, Any]:
+    """タスクのカードの資料か作業用のファイルを読む依頼で、新しい会話を始める。path はサーバーが作り直したその
+    タスクの資料の一覧か作業用のファイルの一覧（上限で切る前。カードと同じ読み方）にあるものだけ。依頼は画面で
+    書き換えられるので、長さと文字を確かめる。model は MODELS のどれかか空（指定しない）。copy なら何も起動せず、
+    貼り付けるコマンドを command で返す。"""
+    task, path, how = _task_text(data, "task"), _task_text(data, "path"), _task_text(data, "how")
+    prompt, model = _task_text(data, "prompt").strip(), _task_text(data, "model", "")
+    if model and model not in MODELS:
+        raise _HttpError(400, BAD_REQUEST % "model")
+    if not prompt:
+        return _task_failed(EMPTY_PROMPT)
+    if len(prompt) > DOC_PROMPT_CHARS:
+        return _task_failed(LONG_PROMPT)
+    if _CONTROL_CHARS.search(prompt):
+        return _task_failed(CONTROL_IN_PROMPT)
+    cfg = app.cfg
+    with app.connect() as conn:
+        if _task_folder(conn, task) is None:
+            return _task_failed(UNKNOWN_TASK)
+        scan = dict(home=app.home, exclude_dirs=cfg.doc_scan.exclude_dirs, max_depth=cfg.doc_scan.max_depth,
+                    doc_extensions=cfg.doc_extensions, max_files=cfg.doc_scan.max_files)
+        if path not in taskviews.task_doc_paths(conn, task, **scan) and \
+                path not in taskviews.task_work_paths(conn, task, **scan):
+            return _task_failed(NOT_TASK_DOC)
+        out = start_conversation(conn, task, how, cfg=cfg, runner=app.runner, sleep=app.sleep,
+                                 terminal=app.vscode_terminal(), workspace=_task_workspace(app, conn, task),
+                                 prompt=prompt, model=model or None)
+    answer = _outcome(out)
+    answer["command"] = out.command
+    return answer
+
+
 def _set_task_fields(app: App, task: str, changes: Dict[str, str], mtime: float, size: int,
                      done: str) -> Dict[str, Any]:
     """task.md の stage か waiting の行を書き換える（書き方は _write_task_md）。"""
@@ -1726,7 +1763,7 @@ _ACTIONS = {"/api/resume": _api_resume, "/api/open": _api_open, "/api/open-place
             "/api/tasks-root": _api_tasks_root, "/api/tasks-readme": _api_tasks_readme,
             "/api/task-prep": _api_task_prep,
             "/api/task-conversation": _api_task_conversation, "/api/task-trash": _api_task_trash,
-            "/api/task-file-trash": _api_task_file_trash,
+            "/api/task-file-trash": _api_task_file_trash, "/api/task-doc-conversation": _api_task_doc_conversation,
             "/api/task-copy-doc": _api_task_copy_doc, "/api/task-pin": _api_task_pin,
             "/api/focus": _api_focus, "/api/now-seen": _api_now_seen,
             }  # type: Dict[str, Callable[[App, Dict[str, Any]], Dict[str, Any]]]
