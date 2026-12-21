@@ -1218,6 +1218,7 @@ const ACTIONS = {
     doc_id: Number(button.dataset.doc) }),
   "copy-picked": (button) => copyPicked(button),
   "task-pin": (button) => pinDoc(button),
+  "task-file-trash": (button) => trashTaskFile(button),
   "dir-toggle": (row) => toggleDir(row),
   "bundle-more": (button) => toggleMore(button),
   "new-task": () => openNewTask(),
@@ -2282,6 +2283,14 @@ async function startConversation(button) {
 }
 
 // 「ゴミ箱に入れる」：確かめてから、タスクのフォルダーをゴミ箱へ動かす。動かせたら一覧に戻る
+// 片付け候補のファイルを1つゴミ箱へ（確かめてから）。動かしたら、カードと一覧を取り直す
+function trashTaskFile(button) {
+  const card = button.closest(".task-card");
+  if (!card || busyWriting()) return;
+  const body = { task: card.dataset.task, path: button.dataset.path };
+  askToContinue(button.dataset.confirm, () => sendTask("/api/task-file-trash", body));
+}
+
 function trashTask(button) {
   const card = button.closest(".task-card");
   if (!card) return;

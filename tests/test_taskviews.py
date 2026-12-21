@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 from tsuzuki.taskpins import add_pin
-from tsuzuki.taskviews import (DirStat, list_tasks, open_task_choices, origin_web_base, session_tasks, task_counts,
+from tsuzuki.taskviews import (DirStat, is_cleanup_candidate, list_tasks, open_task_choices, origin_web_base, session_tasks, task_counts,
                               task_detail, task_doc_paths, task_lines, task_work_paths, ticket_links)
 from tests.fixtures import allow_system_tmp, make_ledger
 
@@ -624,3 +624,19 @@ class TaskViewsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CleanupCandidateTest(unittest.TestCase):
+    def test_names(self):
+        # 名前（パスの最後）が形に合う、タスクのフォルダーの中のファイル。task.md とフォルダーの外は候補にしない
+        task = "/t/2026-11-20-a"
+        patterns = ["*.orig", "*.rej", "*.bak", "*.tmp", "*.old", "*~", "*before-*", "*.before.*"]
+        for rel, want in (("a.md.orig", True), ("x.rej", True), ("sub/y.bak", True), ("z.tmp", True), ("o.old", True),
+                          ("notes.md~", True), ("plan.before-edit.md", True), ("plan.before.md", True),
+                          ("before-plan.md", True), ("plan.md", False), ("a.BAK", False), ("bak", False),
+                          ("old/plan.md", False), ("task.md", False)):
+            with self.subTest(rel=rel):
+                self.assertEqual(is_cleanup_candidate(task + "/" + rel, task, patterns), want)
+        self.assertFalse(is_cleanup_candidate("/t/2026-11-21-b/x.bak", task, patterns))
+        self.assertFalse(is_cleanup_candidate(task, task, ["*"]))
+        self.assertFalse(is_cleanup_candidate(task + "/a.bak", task, []))

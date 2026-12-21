@@ -93,10 +93,10 @@ def session_item(rule="フォルダーで開始", confidence="confirmed", label=
 
 
 def file_item(path, *, rel_path=None, kind="other", kind_label="その他", title=None, excerpt="", relation=None,
-              doc_id=None, missing=False, copied=False, ext="", mtime=None, size=None) -> TaskFileItem:
+              doc_id=None, missing=False, copied=False, ext="", mtime=None, size=None, cleanup=False) -> TaskFileItem:
     return TaskFileItem(path=path, rel_path=rel_path or path, kind=kind, kind_label=kind_label,
                         title=title or path.rsplit("/", 1)[-1], excerpt=excerpt, relation=relation, doc_id=doc_id,
-                        missing=missing, copied=copied, ext=ext, mtime=mtime, size=size)
+                        missing=missing, copied=copied, ext=ext, mtime=mtime, size=size, cleanup=cleanup)
 
 
 def make_detail(*, stage="実装", stage_from_pr=False, warnings=(), file_path=None, row=None, **kw) -> TaskDetail:
@@ -819,6 +819,21 @@ class UiTasksTest(SafeMarkup, unittest.TestCase):
         only = frag_task_card(make_detail(work_pinned=pinned[1:], work_total=1), resume_default="vscode")
         self.assertIn('<div class="sec">作業用のファイル 1</div>', only)
         self.assertIn("印を付けたファイル", only)
+
+    def test_cleanup_candidates(self):
+        # 片付け候補：印と「ゴミ箱へ」（確かめる文つき）。資料の行にも作業用のファイルの行にも。見つからなければ出さない
+        doc = file_item(TASK + "/plan.before-edit.md", rel_path="plan.before-edit.md", title="計画", cleanup=True)
+        work = [file_item(TASK + "/sub/a.sql.bak", rel_path="sub/a.sql.bak", ext=".bak", cleanup=True),
+                file_item(TASK + "/gone.tmp", rel_path="gone.tmp", ext=".tmp", cleanup=True, missing=True)]
+        base = make_detail()
+        html = frag_task_card(make_detail(folder_files=base.folder_files + [doc], work_files=work, work_total=2),
+                              resume_default="vscode")
+        self.assertEqual(html.count('<span class="tag cleanup"'), 2)
+        self.assertIn('<button class="trash-file" data-action="task-file-trash" data-path="%s/plan.before-edit.md" '
+                      'data-confirm="「plan.before-edit.md」をゴミ箱に入れます。"' % TASK, html)
+        self.assertIn('data-action="task-file-trash" data-path="%s/sub/a.sql.bak"' % TASK, html)
+        self.assertNotIn('data-path="%s/gone.tmp" data-confirm' % TASK, html)
+        self.assertNotIn("片付け候補", frag_task_card(make_detail(), resume_default="vscode"))
 
     def test_work_files_folder_heading(self):
         work = lambda html: html[html.index('<div class="sec">作業用のファイル'):]  # 資料の段にも同じ見出しがある

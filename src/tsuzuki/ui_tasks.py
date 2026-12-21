@@ -39,6 +39,7 @@ STAGE_TO_PR = "段階を PR にする"
 NO_CURRENT = "task.md に現在地がありません"  # taskviews の注意と同じ文。現在地の枠の中に添える
 NOT_IN_LEDGER = "台帳にない資料はコピーできません"
 NOT_INDEXED = "task.md はまだ台帳に入っていません"
+CLEANUP_TIP = "名前が片付け候補の形（設定 cleanup_patterns）に合うファイルです。いらなければゴミ箱へ"
 DOC_BUNDLE_SHOWN = 10  # 共通の資料とほかの場所の資料を、初めに見せる数（残りは「ほか N件を出す」で開く）
 _PR_NUMBER = re.compile(r"/(\d+)/?$")
 _LINK_SCHEMES = ("http://", "https://")
@@ -546,7 +547,7 @@ def _doc_row(item: TaskFileItem, name: str, home: Optional[str], *, label: Optio
     pin = _pin_button(item.path, label, pinned)
     states = (["見つかりません"] if item.missing else []) + (["コピー済み"] if copy_to_task and item.copied else [])
     tags = "".join('<span class="tag %s">%s</span>' % ("missing" if state == "見つかりません" else "copied", state)
-                   for state in states)
+                   for state in states) + _cleanup(item, label)
     tip = "\n".join(t for t in [item.title, _tilde(item.path, home) if home else item.path, item.excerpt] + states if t)
     pairs = [("class", "p")] + ([("data-doc", item.doc_id)] if item.doc_id is not None and not item.missing else [])
     title = '<span%s><span class="tt">%s</span>%s</span>' % (
@@ -560,6 +561,16 @@ def _doc_row(item: TaskFileItem, name: str, home: Optional[str], *, label: Optio
             tail = _button("タスクへコピー", "cp", *attrs, disabled=item.missing or item.doc_id is None)
     return '<div class="doc dc%s">%s%s%s<span class="ty">%s</span>%s%s%s</div>' % (
         " cpy" if copy_col else "", pick, at, pin, _e(item.kind_label), title, _file_meta(item), tail)
+
+
+def _cleanup(item: TaskFileItem, label: str) -> str:
+    """片付け候補の印と「ゴミ箱へ」（押すと確かめてから、そのファイルだけをゴミ箱へ動かす）。候補でなければ空。"""
+    if not item.cleanup or item.missing:
+        return ""
+    confirm = "「%s」をゴミ箱に入れます。" % label
+    return '<span class="tag cleanup" title="%s">片付け候補</span>%s' % (
+        _e(CLEANUP_TIP), _button("ゴミ箱へ", "trash-file", ("data-action", "task-file-trash"), ("data-path", item.path),
+                                 ("data-confirm", confirm), ("aria-label", "ゴミ箱へ：" + label)))
 
 
 def _pin_button(path: str, label: str, pinned: bool) -> str:
@@ -614,7 +625,7 @@ def _work_row(item: TaskFileItem, home: Optional[str], *, pinned: bool = False, 
     if not item.missing:
         pairs += [("data-doc", item.doc_id)] if item.doc_id is not None else [("data-file", item.rel_path)]
     pairs.append(("title", _tilde(item.path, home) if home else item.path))
-    tags = '<span class="tag missing">見つかりません</span>' if item.missing else ""
+    tags = ('<span class="tag missing">見つかりません</span>' if item.missing else "") + _cleanup(item, name)
     return '<div class="doc wk">%s%s%s<span class="ty">%s</span><span%s>%s</span>%s</div>' % (
         pick, at, _pin_button(item.path, name, pinned), _e(item.ext.lstrip(".").upper()), _attrs(*pairs),
         _file_name(name, tags), _file_meta(item))

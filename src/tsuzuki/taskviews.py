@@ -4,6 +4,7 @@
 推定（弱）はカードのセッションの一覧にだけ出す。task list は台帳を使わず task.md から作る。
 """
 import calendar
+import fnmatch
 import json
 import os
 import re
@@ -78,6 +79,7 @@ class TaskFileItem:
     mtime: Optional[float] = None  # ファイルの更新時刻と大きさ（見つからなければ None）
     size: Optional[int] = None
     ext: str = ""  # 拡張子（小文字、ドット付き。なければ空）
+    cleanup: bool = False  # 片付け候補（このタスクのフォルダーの、印のないファイルで、名前が cleanup_patterns に合う）
 
 
 class DirStat(NamedTuple):
@@ -753,11 +755,36 @@ def task_work_paths(conn: sqlite3.Connection, name: str, *, home: str, exclude_d
     return {item.path for item in docs.folder.work}
 
 
+def is_cleanup_candidate(path: str, task_dir: str, patterns: Sequence[str]) -> bool:
+    """片付け候補の名前か：タスクのフォルダーの中の task.md 以外のファイルで、名前が patterns のどれかに合う
+    （fnmatch の形。大文字と小文字は区別する）。"""
+    name = os.path.basename(path)
+    if not T.within(path, task_dir) or path == task_dir or name.lower() == T.TASK_MD.lower():
+        return False
+    return any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns)
+
+
+def task_cleanup_paths(conn: sqlite3.Connection, name: str, *, home: str, exclude_dirs: Sequence[str],
+                       patterns: Sequence[str], max_depth: int = 6,
+                       doc_extensions: Sequence[str] = tuple(DEFAULT_DOC_EXTENSIONS),
+                       max_files: int = 3000) -> Set[str]:
+    """カードに片付け候補の印が付くファイルの絶対パス（このタスクのフォルダーの資料と作業用のファイルのうち、
+    印（★）のないもの。カードに並べる上限で切る前。読み方はカードと同じ）。台帳にないタスクなら空。"""
+    r = conn.execute("SELECT * FROM tasks WHERE name = ?", (name,)).fetchone()
+    if r is None:
+        return set()
+    docs = _task_docs(conn, r, [], home=home, exclude_dirs=exclude_dirs, max_depth=max_depth, max_files=max_files,
+                      doc_extensions=doc_extensions)
+    pins = set(task_pins(conn, name, r["path"]))
+    return {item.path for item in docs.folder.documents + docs.folder.work
+            if item.path not in pins and is_cleanup_candidate(item.path, r["path"], patterns)}
+
+
 def task_detail(conn: sqlite3.Connection, name: str, *, live: Dict[str, LiveSession], home: str,
                 exclude_dirs: Sequence[str], ticket_template: Optional[str],
                 default_branches: Sequence[str] = ("main", "master", "develop"),
                 max_depth: int = 6, doc_extensions: Sequence[str] = tuple(DEFAULT_DOC_EXTENSIONS),
-                max_files: int = 3000) -> Optional[TaskDetail]:
+                max_files: int = 3000, cleanup_patterns: Sequence[str] = ()) -> Optional[TaskDetail]:
     found = _task_rows(conn, live, only=name)
     if not found:
         return None
@@ -793,6 +820,8 @@ def task_detail(conn: sqlite3.Connection, name: str, *, live: Dict[str, LiveSess
                       max_files=max_files, doc_extensions=doc_extensions)
     pinned, work_pinned, docs = _take_pins(conn, name, task_dir, home, docs, doc_extensions)
     folder, shared, other = docs
+    for item in folder.documents + folder.work:
+        item.cleanup = is_cleanup_candidate(item.path, task_dir, cleanup_patterns)
     md_doc = _docs_by_path(conn, [task_md]).get(task_md)
     return TaskDetail(
         row=row, path=task_dir, task_md=task_md, md_mtime=r["md_mtime"], md_size=r["md_size"],

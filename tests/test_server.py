@@ -1608,6 +1608,41 @@ class TaskServerTest(ServerCase):
             self.assertIsNone(conn.execute("SELECT 1 FROM documents WHERE path LIKE ?",
                                            (os.path.join(self.tasks_root, "2026-11-20-a") + "/%",)).fetchone())
 
+    def test_task_file_trash(self):
+        # 片付け候補（名前が cleanup_patterns に合う、このタスクのフォルダーの、印のないファイル）を1つずつゴミ箱へ
+        task = "2026-11-20-a"
+        folder = os.path.join(self.tasks_root, task)
+        trash = os.path.join(self.root, "trash")
+        os.makedirs(trash)
+        for name in ("plan.md.bak", "plan.before-edit.md", "keep.md", "sub/old.tmp", "star.orig", "data.csv.orig"):
+            write_file(os.path.join(folder, name), "x\n")
+        os.symlink(os.path.join(folder, "keep.md"), os.path.join(folder, "link.bak"))
+        self.reindex(tasks_root=Path(self.tasks_root))
+        self.action("/api/task-pin", {"task": task, "path": os.path.join(folder, "star.orig"), "pin": True})
+        card = self.frag("/frag/task/" + task)
+        for name in ("plan.md.bak", "plan.before-edit.md", "sub/old.tmp", "data.csv.orig"):
+            self.assertIn('data-action="task-file-trash" data-path="%s"' % os.path.join(folder, name), card)
+        self.assertEqual(card.count('class="tag cleanup"'), 4)  # 印（★）の付いたファイルと task.md には付けない
+        self.assertNotIn('data-path="%s" data-confirm' % os.path.join(folder, "star.orig"), card)
+        with mock.patch("tsuzuki.taskwrite.find_trash", return_value=trash):
+            answer = self.action("/api/task-file-trash", {"task": task, "path": os.path.join(folder, "plan.md.bak")})
+            self.assertEqual(answer.json(), {"ok": True, "needs_confirm": False,
+                                             "message": server.FILE_TRASHED % "plan.md.bak"})
+            self.assertTrue(os.path.isfile(os.path.join(trash, "plan.md.bak")))
+            self.assertNotIn("plan.md.bak", self.frag("/frag/task/" + task))
+            # カードに片付け候補として並ばないファイルは断る（候補でない・印付き・task.md・リンク・外のファイル）
+            for path in (os.path.join(folder, "keep.md"), os.path.join(folder, "star.orig"),
+                         os.path.join(folder, "task.md"), os.path.join(folder, "link.bak"), self.md_path,
+                         os.path.join(folder, "plan.md.bak")):
+                with self.subTest(path=path):
+                    answer = self.action("/api/task-file-trash", {"task": task, "path": path}).json()
+                    self.assertEqual((answer["ok"], answer["message"]), (False, server.NOT_CLEANUP))
+            answer = self.action("/api/task-file-trash", {"task": "2026-99-99-x", "path": self.md_path}).json()
+            self.assertFalse(answer["ok"])
+        self.assertEqual(sorted(os.listdir(trash)), ["plan.md.bak"])
+        self.assertTrue(os.path.isfile(os.path.join(folder, "keep.md")))
+        self.assertTrue(os.path.isfile(os.path.join(folder, "star.orig")))
+
     def test_task_copy_doc(self):
         task = "2026-11-20-a"
         self.action("/api/task-link", {"task": task, "session_id": S1, "action": "add"})

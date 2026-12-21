@@ -56,7 +56,8 @@ from tsuzuki.taskrename import current_path, rewrite_doc_links
 from tsuzuki.taskstart import start_dir
 from tsuzuki.tasks import SHARED_DIR, TASK_MD, is_task_dir_name, parse_task_md, stage_label, task_title, within
 from tsuzuki.taskwrite import (CHANGED, TaskWriteError, copy_into_task, create_task, place_tasks_readme, rename_task,
-                                renamed_folder_name, set_fields, set_waiting, short_name_of, trash_task, update_settings)
+                                renamed_folder_name, set_fields, set_waiting, short_name_of, trash_task, trash_task_file,
+                                update_settings)
 from tsuzuki.workspace import WorkspaceError, ensure_self_first
 
 TOKEN_FILE = "token"
@@ -165,6 +166,8 @@ SEEN_SET = "見たことにしました"
 SEEN_STALE = "この会話の状態が変わりました。読み直します"
 SEEN_BUSY = "台帳がふさがっていて、書けませんでした。少し待ってから、もう一度押してください"
 NOT_TASK_DOC = "このタスクの資料・作業用のファイルではありません"
+NOT_CLEANUP = "このタスクのカードに、片付け候補として並んでいるファイルではありません"
+FILE_TRASHED = "%s をゴミ箱に入れました。戻すときは、Finder でゴミ箱からタスクのフォルダーへドラッグしてください"
 TASK_STATUSES = ("open", "done", "all")  # 一覧と左の状況の絞り込み（空は open）
 # http.server が自分で返す誤り（壊れた要求、知らない方法など）の文
 _HTTP_ERRORS = {400: "要求の形が正しくありません", 414: "要求が長すぎます", 431: "要求の見出しが大きすぎます",
@@ -883,7 +886,7 @@ def _frag_task(app: App, conn: sqlite3.Connection, name: str, p: _Params) -> str
     detail = taskviews.task_detail(conn, name, live=app.live(), home=app.home, exclude_dirs=cfg.doc_scan.exclude_dirs,
                                    ticket_template=cfg.ticket_url, default_branches=cfg.default_branches,
                                    max_depth=cfg.doc_scan.max_depth, doc_extensions=cfg.doc_extensions,
-                                   max_files=cfg.doc_scan.max_files)
+                                   max_files=cfg.doc_scan.max_files, cleanup_patterns=cfg.cleanup_patterns)
     if detail is None:
         raise _HttpError(404, NOT_FOUND)
     return ui_tasks.frag_task_card(detail, resume_default=cfg.resume_default, home=app.home,
@@ -1545,6 +1548,33 @@ def _api_task_trash(app: App, data: Dict[str, Any]) -> Dict[str, Any]:
     return _task_done(TRASHED % root)
 
 
+def _api_task_file_trash(app: App, data: Dict[str, Any]) -> Dict[str, Any]:
+    """片付け候補のファイルを1つゴミ箱へ動かし、タスクを読み直す。動かすのは、サーバーが作り直したそのタスクの
+    カードに片付け候補として並ぶパス（このタスクのフォルダーの、印のない、名前が cleanup_patterns に合うファイル）
+    だけ。ふつうのファイルか・リンクでないか・実体がフォルダーの中かは、trash_task_file が動かす直前に確かめる。"""
+    task, path = _task_text(data, "task"), _task_text(data, "path")
+    cfg = app.cfg
+    with update_lock(app.ledger_dir), app.connect() as conn:
+        root = app.tasks_root
+        if root is None:
+            return _task_failed(NO_TASKS_ROOT)
+        folder = _task_folder(conn, task)
+        if folder is None:
+            return _task_failed(UNKNOWN_TASK)
+        listed = taskviews.task_cleanup_paths(conn, task, home=app.home, exclude_dirs=cfg.doc_scan.exclude_dirs,
+                                              patterns=cfg.cleanup_patterns, max_depth=cfg.doc_scan.max_depth,
+                                              doc_extensions=cfg.doc_extensions, max_files=cfg.doc_scan.max_files)
+        if path not in listed:
+            return _task_failed(NOT_CLEANUP)
+        try:
+            trash_task_file(path, folder, root, home=app.home, claude_dir=app.claude_dir)
+        except TaskWriteError as e:
+            return _task_failed(str(e))
+        _reread_task(app, conn, task)
+    app.forget_searches()
+    return _task_done(FILE_TRASHED % os.path.basename(path))
+
+
 def _api_task_pin(app: App, data: Dict[str, Any]) -> Dict[str, Any]:
     """資料か作業用のファイルに印を付ける（pin）・外す。印は台帳だけに書く（ファイルは変わらないので、タスクの
     読み直しはいらない）。付けるのは、サーバーが作り直したそのタスクの資料の一覧か作業用のファイルの一覧（どちらも
@@ -1696,6 +1726,7 @@ _ACTIONS = {"/api/resume": _api_resume, "/api/open": _api_open, "/api/open-place
             "/api/tasks-root": _api_tasks_root, "/api/tasks-readme": _api_tasks_readme,
             "/api/task-prep": _api_task_prep,
             "/api/task-conversation": _api_task_conversation, "/api/task-trash": _api_task_trash,
+            "/api/task-file-trash": _api_task_file_trash,
             "/api/task-copy-doc": _api_task_copy_doc, "/api/task-pin": _api_task_pin,
             "/api/focus": _api_focus, "/api/now-seen": _api_now_seen,
             }  # type: Dict[str, Callable[[App, Dict[str, Any]], Dict[str, Any]]]
