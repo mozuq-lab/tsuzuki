@@ -33,6 +33,8 @@ STATUS_HEADS = {"open": "進行中と待ち", "done": "完了", "all": "すべ�
 GROUPS = ("active", "waiting", "done")  # 一覧の見出しの順
 HOW_LABELS = {"vscode": "VS Code", "vscode-terminal": "VS Code のターミナル", "terminal": "Terminal", "copy": "コピー"}
 FROM_PR = "PR の記録から"
+PR_SAID = "番号なし（本人の入力から）"  # 本人の入力からだけ分かった PR
+STAGE_TO_PR = "段階を PR にする"
 NO_CURRENT = "task.md に現在地がありません"  # taskviews の注意と同じ文。現在地の枠の中に添える
 NOT_IN_LEDGER = "台帳にない資料はコピーできません"
 NOT_INDEXED = "task.md はまだ台帳に入っていません"
@@ -244,7 +246,7 @@ def frag_task_card(d: TaskDetail, *, resume_default: str, home: Optional[str] = 
                               ("data-size", d.md_size)),
            '<div class="dh"><div class="head"><h4>%s</h4><div class="meta">%s</div></div><div class="btns">%s</div>'
            '</div>' % (_e(row.title), meta, _card_buttons(d, resume_default, vscode_terminal)),
-           _steps(row, d.sections.get("待っていること")), _status_box(d, boxed), _fields(d), _card_prep(prep), _sessions(d.sessions), _documents(d, home),
+           _steps(row, d.sections.get("待っていること"), d.stage_alias), _status_box(d, boxed), _fields(d), _card_prep(prep), _sessions(d.sessions), _documents(d, home),
            _work_files(d, home)]
     out.append(_foot(d, home))
     out += ['<div class="notice">%s</div>' % _e(note) for note in notes]
@@ -280,7 +282,7 @@ def _card_buttons(d: TaskDetail, default: str, vscode_terminal: bool = False) ->
     return "".join(buttons)
 
 
-def _steps(row: TaskRow, waiting_text: Optional[str]) -> str:
+def _steps(row: TaskRow, waiting_text: Optional[str], alias: Optional[str] = None) -> str:
     """7つの段階（今の段階に cur、前の段階に done）と、待ちの付け外し（完了したタスクには出さない）。待ちの
     ボタンは、待っていることの入力欄（初めは hidden）を開く。PR の記録から段階を出しているときは、そう添える
     （押せば task.md に書く）。"""
@@ -296,7 +298,10 @@ def _steps(row: TaskRow, waiting_text: Optional[str]) -> str:
                          ("data-waiting", "false" if waiting else "true"))
     out = '<div class="steps">%s%s</div>' % ('<span class="arrow">›</span>'.join(steps), toggle)
     if row.stage_from_pr:
-        out += '<div class="note">%s「PR」と出しています。段階を押すと task.md に書きます</div>' % FROM_PR
+        out += '<div class="note">%s「PR」と出しています。%s</div>' % (FROM_PR, _button(
+            STAGE_TO_PR, "more", ("data-action", "task-stage"), ("data-stage", "PR")))
+    if alias is not None:
+        out += '<div class="note">%s</div>' % _e("task.md の段階「%s」を PR と読んでいます" % alias)
     if row.status != "done":
         out += _waiting_form(row.status == "waiting", "" if no_waiting(waiting_text) else (waiting_text or "").strip())
     return out
@@ -344,13 +349,15 @@ def _fields(d: TaskDetail) -> str:
     waiting = d.sections.get("待っていること")
     decided = (d.sections.get("決めたこと") or "").strip()
     tickets = " ・ ".join((_link(label, url) if url else "") or _e(label) for label, url in d.ticket_links)
-    prs = " ".join(_link(_pr_label(url), url) or _e(url) for url in d.prs)
+    prs = " ".join(_link(_pr_label(url), url) or _e(_pr_label(url)) for url in d.prs)
+    if not prs and d.pr_said:
+        prs = _e("PR " + PR_SAID)
     branch_pr = _join([_e(d.branch or "ブランチなし"), prs or "PR なし"])
     return "".join((
         _field("待っていること", "" if no_waiting(waiting) else _markdown(waiting.strip())),
         _field("決めたこと", _markdown(decided) if decided else ""),
         _field("チケット", tickets, empty="チケットなし"),
-        _field("ブランチ・PR", branch_pr if d.branch or d.prs else "", empty="ブランチなし ・ PR なし")))
+        _field("ブランチ・PR", branch_pr if d.branch or d.prs or d.pr_said else "", empty="ブランチなし ・ PR なし")))
 
 
 def _field(label: str, value_html: str, *, empty: str = "なし") -> str:
@@ -691,7 +698,7 @@ def _link(label: str, url: Optional[str]) -> str:
 
 
 def _pr_label(url: str) -> str:
-    m = _PR_NUMBER.search(url)
+    m = _PR_NUMBER.search(url) or re.fullmatch(r"#([0-9]+)", url)
     return "PR #%s" % m.group(1) if m else url
 
 

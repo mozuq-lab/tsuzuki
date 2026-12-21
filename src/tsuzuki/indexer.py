@@ -17,11 +17,11 @@ from tsuzuki.relations import infer_relations
 from tsuzuki.retention import DAY_SECONDS, apply_max_age, apply_missing, drop_forgotten, iso_utc
 from tsuzuki.sources.history import sync_history
 from tsuzuki.sources.lineage import sync_lineage
-from tsuzuki.store import REREAD_KEY, get_meta, set_meta
+from tsuzuki.store import REREAD_KEY, RESCAN_PR_SAID_KEY, get_meta, set_meta
 from tsuzuki.taskindex import sync_tasks
 from tsuzuki.taskrename import rewrite_doc_links
 from tsuzuki.tasklinks import RELINK_KEY, link_tasks
-from tsuzuki.tasks import within as task_within
+from tsuzuki.tasks import says_pr_made, within as task_within
 
 FORMAT_WARNING = "記録の形式が変わった可能性があります"
 SOURCE_MISSING = "Claude Code の記録の場所が見つかりません: %s"
@@ -39,7 +39,7 @@ DRIFT_UNKNOWN_SHARE = 0.3
 DRIFT_MIN_NEW_RECORDS = 50
 
 # 作り直し（full）で空にする表。tombstones と、meta のうち _KEEP_META は残す
-_REBUILD_TABLES = ("sessions", "session_prs", "messages", "digests", "history_prompts", "documents",
+_REBUILD_TABLES = ("sessions", "session_prs", "session_pr_said", "messages", "digests", "history_prompts", "documents",
                    "doc_links", "mentions", "derived_from", "lineage", "relations", "format_stats", "sources",
                    "places", "tasks", "task_sessions")
 _KEEP_META = ("schema_version", "fts", "now_seen")  # now_seen は now.SEEN_KEY（見たこと。記録から作り直せない）
@@ -80,6 +80,7 @@ def update(conn: sqlite3.Connection, cfg: Config, *, claude_dir: Path, ledger_di
             _clear_ledger(conn)
         _reread_after_upgrade(conn)
         _reread_restored(conn, files)
+        _rescan_pr_said(conn)
         results, failed, failed_paths = _ingest_transcripts(conn, cfg, files, home, now, progress,
                                                                  tasks)
         missing = []  # type: List[str]
@@ -150,6 +151,22 @@ def _reread_after_upgrade(conn: sqlite3.Connection) -> None:
     with conn:
         conn.execute("UPDATE sessions SET inode = 0 WHERE transcript_exists = 1")
         conn.execute("DELETE FROM meta WHERE key = ?", (REREAD_KEY,))
+
+
+def _rescan_pr_said(conn: sqlite3.Connection) -> None:
+    """台帳の版を6に上げた後の最初の更新で、台帳にある本人の入力から、PR を作ったという発言を拾い直す
+    （記録は読み直さない。記録が消えたセッションの分も拾える）。"""
+    if get_meta(conn, RESCAN_PR_SAID_KEY) is None:
+        return
+    found: Dict[str, Optional[str]] = {}
+    for sid, ts, text in conn.execute(
+            "SELECT session_id, ts, text FROM messages WHERE role = 'user' "
+            "AND (text LIKE '%pr%' OR text LIKE '%プルリク%') ORDER BY session_id, seq"):
+        if sid not in found and says_pr_made(text):
+            found[sid] = ts
+    with conn:
+        conn.executemany("INSERT OR IGNORE INTO session_pr_said(session_id, ts) VALUES (?, ?)", found.items())
+        conn.execute("DELETE FROM meta WHERE key = ?", (RESCAN_PR_SAID_KEY,))
 
 
 def _reread_restored(conn: sqlite3.Connection, files: Sequence[Path]) -> None:

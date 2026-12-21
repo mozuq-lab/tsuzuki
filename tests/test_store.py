@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 from tsuzuki import store
-from tsuzuki.store import SCHEMA_VERSION, ensure_schema, get_meta, has_trigram, open_ledger, set_meta
+from tsuzuki.store import RESCAN_PR_SAID_KEY, SCHEMA_VERSION, ensure_schema, get_meta, has_trigram, open_ledger, set_meta
 from tsuzuki.store import REREAD_KEY
 from tests.fixtures import count, downgrade_to_v1, downgrade_to_v2, make_ledger
 
@@ -24,13 +24,39 @@ class StoreTest(unittest.TestCase):
         self.addCleanup(self._tmpdir.cleanup)
         self.tmp = Path(self._tmpdir.name)
 
-    def test_v5_tables(self):
+    def test_v6_tables(self):
         conn = make_ledger(self.tmp)
         names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-        self.assertTrue({"tasks", "task_sessions", "task_overrides", "task_pins"} <= names)
-        self.assertEqual(SCHEMA_VERSION, 5)
-        self.assertEqual(get_meta(conn, "schema_version"), "5")
-        self.assertIn("former", {r[1] for r in conn.execute("PRAGMA table_info(tasks)")})
+        self.assertTrue({"tasks", "task_sessions", "task_overrides", "task_pins", "session_pr_said"} <= names)
+        self.assertEqual(SCHEMA_VERSION, 6)
+        self.assertEqual(get_meta(conn, "schema_version"), "6")
+        self.assertTrue({"former", "prs"} <= {r[1] for r in conn.execute("PRAGMA table_info(tasks)")})
+        self.assertIsNone(get_meta(conn, RESCAN_PR_SAID_KEY))  # 新しい台帳には拾い直す入力がない
+
+    def test_upgrade_from_v5_adds_tables_and_columns_without_rereading(self):
+        conn = make_ledger(self.tmp)
+        with conn:
+            conn.execute("DROP TABLE session_pr_said")
+            conn.execute("ALTER TABLE tasks DROP COLUMN prs")
+        set_meta(conn, "schema_version", "5")
+        conn.commit()
+        conn.close()
+        conn = make_ledger(self.tmp)
+        self.assertEqual(get_meta(conn, "schema_version"), "6")
+        self.assertIn("session_pr_said", {r[0] for r in conn.execute("SELECT name FROM sqlite_master")})
+        self.assertIn("prs", {r[1] for r in conn.execute("PRAGMA table_info(tasks)")})
+        self.assertIsNone(get_meta(conn, REREAD_KEY))  # 版5からは、記録を読み直さない
+        self.assertEqual(get_meta(conn, RESCAN_PR_SAID_KEY), "1")  # 台帳の本人の入力から PR を拾い直す
+
+    def test_objects_added_in_v6_are_created_on_every_open(self):
+        # 版6のままの台帳に、後から足した表がなくても、開くたびに作る
+        conn = make_ledger(self.tmp)
+        with conn:
+            conn.execute("DROP TABLE session_pr_said")
+        conn.close()
+        conn = make_ledger(self.tmp)
+        self.assertIn("session_pr_said", {r[0] for r in conn.execute("SELECT name FROM sqlite_master")})
+        self.assertIsNone(get_meta(conn, RESCAN_PR_SAID_KEY))
         self.assertEqual([r[1] for r in conn.execute("PRAGMA table_info(task_pins)")], ["task", "path", "at"])
 
     def test_upgrade_from_v4_adds_the_pins_table_without_rereading(self):

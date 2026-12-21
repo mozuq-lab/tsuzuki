@@ -122,6 +122,47 @@ class TaskViewsTest(unittest.TestCase):
         self.assertEqual((rows["b"].stage, rows["b"].stage_from_pr), ("調査", False))
         self.assertEqual((rows["c"].stage, rows["c"].stage_label), ("修正", "修正"))
 
+    def test_pr_from_task_md_and_from_the_owner_saying_so(self):
+        # task.md の pr の行・本文から拾った PR と、本人の入力で「PR を作った」と言った会話も、PR の根拠にする
+        self.add_task("a", stage="実装")
+        with self.conn:
+            self.conn.execute("UPDATE tasks SET prs = ? WHERE name = 'a'", (json.dumps(["#7", "https://x/o/r/pull/9"]),))
+        self.add_task("b", stage="調査")
+        self.link("b", "s1", "wrote", "confirmed")
+        with self.conn:
+            self.conn.execute("INSERT INTO session_pr_said(session_id, ts) VALUES ('s1', '2026-11-21T01:00:00Z')")
+        self.add_task("c", stage="調査")
+        self.link("c", "s2", "ticket", "weak")
+        with self.conn:
+            self.conn.execute("INSERT INTO session_pr_said(session_id, ts) VALUES ('s2', '2026-11-21T01:00:00Z')")
+        rows = {r.name: r for r in list_tasks(self.conn, status="all", live={})}
+        self.assertEqual((rows["a"].stage, rows["a"].stage_from_pr, rows["a"].pr_numbers), ("PR", True, ["7", "9"]))
+        self.assertEqual((rows["b"].stage, rows["b"].stage_from_pr, rows["b"].pr_numbers), ("PR", True, []))
+        self.assertEqual((rows["c"].stage, rows["c"].stage_from_pr), ("調査", False))  # 推定（弱）は数えない
+        self.assertEqual(self.detail("a").prs, ["#7", "https://x/o/r/pull/9"])
+        self.assertEqual((self.detail("b").prs, self.detail("b").pr_said), ([], True))
+
+    def test_pr_numbers_from_task_md_become_links_from_origin(self):
+        repo = self.tmp + "/repo"
+        os.makedirs(repo + "/.git")
+        with open(repo + "/.git/config", "w", encoding="utf-8") as f:
+            f.write('[remote "origin"]\n\turl = git@github.com:o/r.git\n')
+        self.add_task("a", stage="PR", repo=repo)
+        self.link("a", "s1", "wrote", "confirmed")
+        self.add_pr("s1", "https://github.com/o/r/pull/12")
+        with self.conn:
+            self.conn.execute("UPDATE tasks SET prs = ? WHERE name = 'a'", (json.dumps(["#12", "#3"]),))
+        self.assertEqual(self.detail("a").prs, ["https://github.com/o/r/pull/3", "https://github.com/o/r/pull/12"])
+
+    def test_review_stage_is_read_as_pr_without_a_warning(self):
+        self.add_task("a", stage="PR", stage_raw="レビュー待ち")
+        self.add_task("b", stage="チケット", stage_raw="あとで")
+        a, b = self.detail("a"), self.detail("b")
+        self.assertEqual((a.row.stage, a.stage_alias), ("PR", "レビュー待ち"))
+        self.assertFalse([w for w in a.warnings if "段階" in w])
+        self.assertIsNone(b.stage_alias)
+        self.assertIn("段階の値を読めません: あとで", b.warnings)
+
     def test_line2(self):
         self.add_task("a", sections={"次の一手": "\n- 結合テストを通す\n- 次"})
         self.add_task("w", waiting=1, sections={"待っていること": "経理の回答\n二行目"})

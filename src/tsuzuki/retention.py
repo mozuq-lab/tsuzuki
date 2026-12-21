@@ -6,7 +6,7 @@ from typing import Iterable, Optional
 
 DAY_SECONDS = 86400
 # セッションごとの行を持つ表。history_prompts は history.jsonl の写しなので、ここでは消さない
-_SESSION_TABLES = ("messages", "digests", "doc_links", "mentions", "session_prs", "derived_from")
+_SESSION_TABLES = ("messages", "digests", "doc_links", "mentions", "session_prs", "session_pr_said", "derived_from")
 
 
 def iso_utc(ts: float) -> str:

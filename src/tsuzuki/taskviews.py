@@ -36,6 +36,7 @@ _KIND_ORDER = ("research", "design", "plan", "response", "notes")
 _REL_LABELS = {"created": "作った", "edited": "直した", "read": "読んだ", "named": "名指し", "task_file": "書いた"}
 _REL_RANK = {"created": 0, "edited": 1, "read": 2, "named": 3, "task_file": 4}
 _PR_NUMBER = re.compile(r"/(\d+)/?$")
+_PULL_NUMBER = re.compile(r"/pull/([0-9]+)")
 _BULLET_PREFIX = re.compile(r"^[-*+]\s+")
 
 
@@ -122,6 +123,8 @@ class TaskDetail:
     # フォルダーごとの数と更新時刻。キーはタスクのフォルダーからの相対のフォルダー（"a"・"a/b"）
     doc_dirs: Dict[str, DirStat] = field(default_factory=dict)  # folder_files の分（印の分は除く）
     work_dirs: Dict[str, DirStat] = field(default_factory=dict)  # 作業用のファイルの全部（300件で切る前。印の分は除く）の分
+    pr_said: bool = False  # 結び付いた会話で、本人が PR を作ったと言った（番号は分からない）
+    stage_alias: Optional[str] = None  # task.md の stage の行を PR と読み替えたときの、書かれていた値
 
 
 # 時刻
@@ -222,13 +225,58 @@ def _pr_urls(conn: sqlite3.Connection, ids: Sequence[str]) -> Dict[str, List[str
     return found
 
 
-def _pr_numbers(urls: Sequence[str]) -> List[str]:
+def _said_sessions(conn: sqlite3.Connection, ids: Sequence[str]) -> Set[str]:
+    """本人の入力で、PR を作ったと言った会話（session_pr_said）。"""
+    found: Set[str] = set()
+    for i in range(0, len(ids), 500):
+        chunk = list(ids[i:i + 500])
+        found.update(r[0] for r in conn.execute("SELECT session_id FROM session_pr_said WHERE session_id IN (%s)"
+                                                % ",".join("?" * len(chunk)), chunk))
+    return found
+
+
+def _pr_number(pr: str) -> Optional[str]:
+    """PR の URL（/pull/<番号> か、末尾の番号）か「#番号」の番号。"""
+    m = _PULL_NUMBER.search(pr) or re.fullmatch(r"#([0-9]+)", pr) or _PR_NUMBER.search(pr)
+    return m.group(1) if m else None
+
+
+def _pr_numbers(prs: Sequence[str]) -> List[str]:
     out: List[str] = []
-    for url in sorted(set(urls)):
-        m = _PR_NUMBER.search(url)
-        if m and m.group(1) not in out:
-            out.append(m.group(1))
+    for pr in sorted(set(prs)):
+        n = _pr_number(pr)
+        if n and n not in out:
+            out.append(n)
     return out
+
+
+def _md_prs(r: sqlite3.Row) -> List[str]:
+    try:
+        found = json.loads(r["prs"] or "[]")
+    except ValueError:
+        return []
+    return [p for p in found if isinstance(p, str)] if isinstance(found, list) else []
+
+
+def merged_prs(urls: Sequence[str], md_prs: Sequence[str], *, repo: Optional[str]) -> List[str]:
+    """記録の PR の URL と task.md の PR を、番号で1つにまとめる（URL を先に）。「#番号」は、リポジトリの origin
+    から GitHub の PR の URL を作れればそれに、作れなければ「#番号」のまま。"""
+    by_number: Dict[str, str] = {}
+    others: List[str] = []
+    for pr in list(urls) + [p for p in md_prs if not p.startswith("#")] + [p for p in md_prs if p.startswith("#")]:
+        n = _pr_number(pr)
+        if n is None:
+            if pr not in others:
+                others.append(pr)
+        elif n not in by_number:
+            by_number[n] = pr
+    base, out = None, []
+    for n, pr in sorted(by_number.items(), key=lambda x: int(x[0])):
+        if pr.startswith("#") and repo:
+            base = base or origin_web_base(repo)
+            pr = "%s/pull/%s" % (base, n) if base else pr
+        out.append(pr)
+    return out + others
 
 
 def _first_line(text: Optional[str], *, strip_bullet: bool) -> str:
@@ -242,9 +290,11 @@ def _first_line(text: Optional[str], *, strip_bullet: bool) -> str:
 
 
 def _task_row(r: sqlite3.Row, sessions: List[sqlite3.Row], prs: List[str], place: Optional[Tuple[int, str]],
-              labels: Dict[int, str], live: Dict[str, LiveSession]) -> TaskRow:
+              labels: Dict[int, str], live: Dict[str, LiveSession], said: bool = False) -> TaskRow:
+    """prs は記録の PR の URL と task.md の PR、said は本人の入力で PR を作ったと言った会話があるか。どれかが
+    あれば PR がある（段階が PR より手前なら、PR と出す）。"""
     stage = r["stage"]
-    from_pr = bool(prs) and stage in T.STAGES and T.STAGES.index(stage) < T.STAGES.index("PR")
+    from_pr = (bool(prs) or said) and stage in T.STAGES and T.STAGES.index(stage) < T.STAGES.index("PR")
     if from_pr:
         stage = "PR"
     status = "done" if r["stage"] == "完了" else ("waiting" if r["waiting"] else "active")
@@ -285,12 +335,15 @@ def _task_rows(conn: sqlite3.Connection, live: Dict[str, LiveSession],
     where, params = (" WHERE name = ?", (only,)) if only else ("", ())
     tasks = conn.execute("SELECT * FROM tasks" + where, params).fetchall()
     linked = _trusted_sessions(conn, only)
-    prs = _pr_urls(conn, [s["id"] for ss in linked.values() for s in ss])
+    ids = [s["id"] for ss in linked.values() for s in ss]
+    prs, said = _pr_urls(conn, ids), _said_sessions(conn, ids)
     repos = {r["name"]: r["repo_resolved"] or r["repo"] for r in tasks}
     places = _places_by_path(conn, sorted({p for p in repos.values() if p}))
     labels = place_labels(conn, [pid for pid, _ in places.values()])
-    rows = [_task_row(r, linked.get(r["name"], []), [u for s in linked.get(r["name"], []) for u in prs.get(s["id"], [])],
-                      places.get(repos[r["name"]] or ""), labels, live) for r in tasks]
+    rows = [_task_row(r, linked.get(r["name"], []),
+                      [u for s in linked.get(r["name"], []) for u in prs.get(s["id"], [])] + _md_prs(r),
+                      places.get(repos[r["name"]] or ""), labels, live,
+                      said=any(s["id"] in said for s in linked.get(r["name"], []))) for r in tasks]
     rows.sort(key=lambda r: (r.last_at or "", r.name), reverse=True)
     return rows
 
@@ -695,7 +748,8 @@ def task_detail(conn: sqlite3.Connection, name: str, *, live: Dict[str, LiveSess
     warnings = []
     if not r["frontmatter_ok"]:
         warnings.append("task.md の見出し情報を読めません")
-    if r["stage_raw"] is not None and r["stage_raw"] not in T.STAGES:
+    alias = r["stage_raw"] if r["stage_raw"] is not None and r["stage_raw"].strip().lower() in T.STAGE_ALIASES else None
+    if r["stage_raw"] is not None and r["stage_raw"] not in T.STAGES and alias is None:
         warnings.append("段階の値を読めません: %s" % r["stage_raw"])
     if not sections.get("現在地", "").strip():
         warnings.append("task.md に現在地がありません")
@@ -704,7 +758,8 @@ def task_detail(conn: sqlite3.Connection, name: str, *, live: Dict[str, LiveSess
     skip = set(default_branches) | {"HEAD"}
     branch = r["branch"] or next((s["branch"] for s in interactive if s["branch"] and s["branch"] not in skip), None)
     urls = _pr_urls(conn, [s["id"] for s in trusted])
-    prs = sorted({u for s in trusted for u in urls.get(s["id"], [])})
+    prs = merged_prs(sorted({u for s in trusted for u in urls.get(s["id"], [])}), _md_prs(r), repo=repo)
+    pr_said = bool(_said_sessions(conn, [s["id"] for s in trusted]))
 
     docs = _task_docs(conn, r, [s["id"] for s in trusted], home=home, exclude_dirs=exclude_dirs, max_depth=max_depth,
                       max_files=max_files, doc_extensions=doc_extensions)
@@ -722,7 +777,7 @@ def task_detail(conn: sqlite3.Connection, name: str, *, live: Dict[str, LiveSess
         other_docs=other[:DOC_BUNDLE_LIMIT], sessions=_sessions_list(conn, name, live),
         repo=repo, shared_total=len(shared), other_total=len(other), work_files=_shown_work(folder.work),
         work_total=len(folder.work) + len(work_pinned), pinned=pinned, work_pinned=work_pinned, doc_dirs=_dir_stats(folder.documents),
-        work_dirs=_dir_stats(folder.work))
+        work_dirs=_dir_stats(folder.work), pr_said=pr_said, stage_alias=alias)
 
 
 # tsuzuki task list（台帳を使わない）

@@ -17,7 +17,7 @@ from tsuzuki.config import Config, DocScan
 from tsuzuki.indexer import FORMAT_WARNING, discover_transcripts, update
 from tsuzuki.places import TMP_PLACE, encode_project
 from tsuzuki.retention import apply_max_age, apply_missing, delete_session_data
-from tsuzuki.store import SCHEMA_VERSION, get_meta, set_meta
+from tsuzuki.store import REREAD_KEY, RESCAN_PR_SAID_KEY, SCHEMA_VERSION, get_meta, set_meta
 from tests.fixtures import (
     FakeClaude, allow_system_tmp, assistant, command_text, count, derived_from, downgrade_to_v1, make_git_repo,
     make_ledger, pasted, run_cli, sid, t, tool_result, user, write_file,
@@ -648,6 +648,24 @@ class IndexerTest(unittest.TestCase):
         self.assertEqual([tuple(r) for r in conn.execute("SELECT src, dst, type FROM relations")],
                          [(sid(1), sid(2), "fork")])
 
+    def test_upgrade_to_v6_finds_pr_statements_in_the_ledger_without_rereading(self):
+        # 版5から上げたら、記録を読み直さずに、台帳にある本人の入力から PR の発言を拾い直す（記録が消えた会話の分も）
+        root, fake, conn, ledger = self.fresh_ledger()
+        p1 = fake.write("/w", sid(1), [user("PRを出しました", t(0), sid(1), "/w")])
+        fake.write("/w", sid(2), [user("見出しを仕上げて", t(1), sid(2), "/w")])
+        update(conn, self.cfg, claude_dir=fake.dir, ledger_dir=ledger, home=self.home)
+        with conn:
+            conn.execute("DELETE FROM session_pr_said")
+            conn.execute("UPDATE meta SET value = '5' WHERE key = 'schema_version'")
+        conn.close()
+        os.remove(str(p1))
+        conn = make_ledger(ledger)
+        self.addCleanup(conn.close)
+        self.assertIsNone(get_meta(conn, REREAD_KEY))
+        update(conn, self.cfg, claude_dir=fake.dir, ledger_dir=ledger, home=self.home)
+        self.assertEqual([r[0] for r in conn.execute("SELECT session_id FROM session_pr_said")], [sid(1)])
+        self.assertIsNone(get_meta(conn, RESCAN_PR_SAID_KEY))
+
     def test_upgrade_rereads_existing_transcripts_in_place(self):
         # 版を上げた後の最初の更新で、記録が残っているセッションを新しい読み方で読み直す（--full は要らない）。
         # 記録が消えたセッションは残し、全体の集計（format_stats・読めない行）は数え直さない
@@ -1058,7 +1076,7 @@ class IndexerTest(unittest.TestCase):
 
 
 class RetentionTest(unittest.TestCase):
-    TABLES = ("messages", "digests", "doc_links", "mentions", "session_prs", "derived_from")
+    TABLES = ("messages", "digests", "doc_links", "mentions", "session_prs", "session_pr_said", "derived_from")
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -1078,6 +1096,7 @@ class RetentionTest(unittest.TestCase):
             c.execute("INSERT INTO mentions(session_id, mentioned_id) VALUES (?, 'other')", (session,))
             c.execute("INSERT INTO session_prs(session_id, url) VALUES (?, 'https://github.com/o/r/pull/1')", (session,))
             c.execute("INSERT INTO derived_from(session_id, source_id, via) VALUES (?, 'other', 'subprocess')", (session,))
+            c.execute("INSERT INTO session_pr_said(session_id, ts) VALUES (?, NULL)", (session,))
             c.execute("INSERT INTO history_prompts(session_id, text) VALUES (?, '入力')", (session,))
 
     def owners(self, table):

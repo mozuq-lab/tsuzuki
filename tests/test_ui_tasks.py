@@ -162,6 +162,23 @@ class UiTasksTest(SafeMarkup, unittest.TestCase):
         self.assertIn("推定（弱）", html)  # make_detail に推定（弱）のセッションを1つ入れておく
         self.assertNotIn(" style=", html)
 
+    def test_card_offers_to_write_pr_to_task_md(self):
+        html = frag_task_card(make_detail(stage="PR", stage_from_pr=True), resume_default="vscode")
+        self.assertRegex(html, r'<button[^>]*data-action="task-stage"[^>]*data-stage="PR"[^>]*>段階を PR にする</button>')
+        html = frag_task_card(make_detail(stage="実装"), resume_default="vscode")
+        self.assertNotIn("段階を PR にする", html)
+
+    def test_card_says_how_the_stage_was_read_and_where_the_pr_came_from(self):
+        html = frag_task_card(make_detail(stage="PR", stage_alias="レビュー<待ち>"), resume_default="vscode")
+        self.assertIn("task.md の段階「レビュー&lt;待ち&gt;」を PR と読んでいます", html)
+        html = frag_task_card(make_detail(prs=[], pr_said=True), resume_default="vscode")
+        self.assertIn("PR 番号なし（本人の入力から）", html)
+        html = frag_task_card(make_detail(prs=["#5", "https://github.com/o/r/pull/7"], pr_said=True),
+                              resume_default="vscode")
+        self.assertIn("PR #5", html)
+        self.assertIn('href="https://github.com/o/r/pull/7"', html)
+        self.assertNotIn("番号なし", html)
+
     def test_at_reference(self):
         self.assertEqual(at_reference("/Users/me/tasks/a/task.md"), "@/Users/me/tasks/a/task.md")
         self.assertEqual(at_reference("/Users/me/tasks/a/research a b.md"), '@"/Users/me/tasks/a/research a b.md"')
