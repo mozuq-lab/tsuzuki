@@ -97,7 +97,7 @@ def _card_prep(prep: Optional[CardPrep]) -> str:
                       _button("置く", "btn", ("data-action", "tasks-readme"))),
         CARD_RULE: ("CLAUDE.local.md の決まり", "%s に、タスクの決まりを読む文を足します" % prep.rule_file,
                     _button("足す", "btn", ("data-action", "task-prep"), ("data-item", "rule"))),
-        CARD_SKILLS: ("スキル", "task-start・task-handoff を %s に置きます" % prep.skills_dir,
+        CARD_SKILLS: ("スキル", "task-start・task-handoff・session-recall を %s に置きます" % prep.skills_dir,
                       _button("置く", "btn", ("data-action", "task-prep"), ("data-item", "skills"))),
         CARD_ALLOW: ("書き込みの許可",
                      "%s の additionalDirectories に、タスクの置き場所を足します" % prep.allow_file,
@@ -110,7 +110,7 @@ def _card_prep(prep: Optional[CardPrep]) -> str:
         CARD_RULE: ("CLAUDE.local.md の決まり", "%s に、作業用のファイルの1行を足します" % prep.rule_file,
                     _button("足す", "btn", ("data-action", "task-prep"), ("data-item", "rule"))
                     + _button("1行をコピー", "btn", ("data-action", "copy"), ("data-copy", prep.rule_line))),
-        CARD_SKILLS: ("スキル", "%s に、この会話のタスクを引く手順がありません。上書きはしないので、消してから「置く」を"
+        CARD_SKILLS: ("スキル", "%s に、今の手順がありません。上書きはしないので、消してから「置く」を"
                                 "押すと、%s に今のスキルを置きます" % ("・".join(prep.stale_skills), prep.skills_dir),
                       _button("置く", "btn", ("data-action", "task-prep"), ("data-item", "skills"))),
     }

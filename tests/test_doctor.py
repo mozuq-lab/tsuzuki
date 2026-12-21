@@ -269,7 +269,7 @@ class ChecksTest(DoctorTestBase):
         self.assertEqual(list(self.status()), ["Python", "SQLite", "FTS5 trigram", "Claude Code の記録", "claude コマンド",
                                                "台帳のディレクトリ", "フック", "記録の形式", "VS Code のターミナルの拡張",
                                                "タスクの置き場所", "タスクの決まり（README.md）",
-                                               "Claude Code の書き込みの許可", "スキル（task-start・task-handoff）",
+                                               "Claude Code の書き込みの許可", "スキル（task-start・task-handoff・session-recall）",
                                                "CLAUDE.md の決まり"])
 
 
@@ -360,9 +360,9 @@ class TaskChecksTest(DoctorTestBase):
         (self.tasks / "README.md").write_text(readme, encoding="utf-8")
         write_json(self.claude, "settings.json",
                    {"permissions": {"additionalDirectories": dirs if dirs is not None else [str(self.tasks)]}})
-        for name in ("task-start", "task-handoff"):
+        for name in ("task-start", "task-handoff", "session-recall"):
             (self.claude / "skills" / name).mkdir(parents=True, exist_ok=True)
-            (self.claude / "skills" / name / "SKILL.md").write_text("session-tasks.json", encoding="utf-8")
+            (self.claude / "skills" / name / "SKILL.md").write_text("session-tasks.json recall_turns", encoding="utf-8")
         (self.claude / "CLAUDE.md").write_text(claude_md, encoding="utf-8")
 
     def checks(self):
@@ -381,15 +381,15 @@ class TaskChecksTest(DoctorTestBase):
         where = display_path(self.claude, self.home)
         hint = "（タスクのカードの「Claude で使う準備」から、会話を始めるフォルダーに置けます）"
         self.assertEqual(details["Claude Code の書き込みの許可"], "%s/settings.json にはありません%s" % (where, hint))
-        self.assertEqual(details["スキル（task-start・task-handoff）"],
-                         "%s/skills にはありません: task-start、task-handoff%s" % (where, hint))
+        self.assertEqual(details["スキル（task-start・task-handoff・session-recall）"],
+                         "%s/skills にはありません: task-start、task-handoff、session-recall%s" % (where, hint))
         self.assertEqual(details["CLAUDE.md の決まり"], "%s/CLAUDE.md にはありません%s" % (where, hint))
 
     def test_all_present(self):
         self.install()
         self.assertEqual(set(self.checks().values()), {"ok"})
         self.assertEqual(self.details()["Claude Code の書き込みの許可"], "設定済み")
-        self.assertEqual(self.details()["スキル（task-start・task-handoff）"], "2つともあります")
+        self.assertEqual(self.details()["スキル（task-start・task-handoff・session-recall）"], "3つともあります")
         self.assertEqual(self.details()["CLAUDE.md の決まり"], "書かれています")
 
     def test_stale_readme_warns(self):
@@ -452,16 +452,17 @@ class TaskChecksTest(DoctorTestBase):
         self.install()
         r = task_report(self.cfg, claude_dir=self.claude, home=self.home)
         self.assertEqual(r, {"root_exists": True, "root_writable": True, "readme": True, "additional_dirs": True,
-                             "skills": {"task-start": True, "task-handoff": True},
-                             "skills_current": {"task-start": True, "task-handoff": True}, "claude_md": True,
+                             "skills": {"task-start": True, "task-handoff": True, "session-recall": True},
+                             "skills_current": {"task-start": True, "task-handoff": True,
+                                                "session-recall": True}, "claude_md": True,
                              "readme_current": True, "claude_md_current": True})
 
     def test_stale_skills_are_called_old_but_not_overwritten(self):
         self.install()
         path = self.claude / "skills" / "task-handoff" / "SKILL.md"
         path.write_text("古いスキル", encoding="utf-8")
-        self.assertEqual(self.checks()["スキル（task-start・task-handoff）"], "ok")
-        detail = self.details()["スキル（task-start・task-handoff）"]
+        self.assertEqual(self.checks()["スキル（task-start・task-handoff・session-recall）"], "ok")
+        detail = self.details()["スキル（task-start・task-handoff・session-recall）"]
         self.assertTrue(detail.startswith("（古い）"), detail)
         self.assertIn("task-handoff", detail)
         self.assertNotIn("task-start", detail.split("に、")[0].split("skills の ")[1])

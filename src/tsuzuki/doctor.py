@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Optional, Set
 
 from tsuzuki import __version__
 from tsuzuki.config import Config, ConfigError, resolve_tasks_root
-from tsuzuki.export import README_HEADINGS, SKILLS_MARK, WORK_FILES_MARK, display_path, readme_missing, rule_line
+from tsuzuki.export import README_HEADINGS, SKILL_MARKS, WORK_FILES_MARK, display_path, readme_missing, rule_line
 from tsuzuki.indexer import discover_transcripts
 from tsuzuki.sources.transcript import iter_lines, record_type
 from tsuzuki.store import LEDGER_FILENAME, get_meta, has_trigram, open_ledger
@@ -24,7 +24,7 @@ MIN_SQLITE = (3, 34, 0)  # trigram に必要
 CLAUDE_TIMEOUT_SECONDS = 10
 HOOK_RECENT_DAYS = 7
 LINEAGE_FILENAME = "lineage.jsonl"
-TASK_SKILLS = ("task-start", "task-handoff")
+TASK_SKILLS = ("task-start", "task-handoff", "session-recall")
 
 
 @dataclass
@@ -253,8 +253,8 @@ def _task_facts(cfg: Config, claude_dir: Path, home: str):
     root, error = _tasks_root_or_none(cfg, claude_dir, home)
     facts = {"root_exists": False, "root_writable": False, "readme": False, "additional_dirs": False,
              "skills": {n: (claude_dir / "skills" / n / "SKILL.md").is_file() for n in TASK_SKILLS},
-             # 置いてあるスキルが、この会話のタスクを引く手順（SKILLS_MARK）を持つか（読めないスキルは古いとしない）
-             "skills_current": {n: SKILLS_MARK in _read_or(claude_dir / "skills" / n / "SKILL.md", SKILLS_MARK)
+             # 置いてあるスキルが、今の手順の目印（SKILL_MARKS）を持つか（読めないスキルは古いとしない）
+             "skills_current": {n: SKILL_MARKS[n] in _read_or(claude_dir / "skills" / n / "SKILL.md", SKILL_MARKS[n])
                                 for n in TASK_SKILLS},
              "claude_md": False, "readme_current": False, "claude_md_current": False,
              "readme_missing": []}  # type: Dict[str, Any]
@@ -281,7 +281,7 @@ def task_report(cfg: Config, *, claude_dir: Path, home: str) -> Dict[str, Any]:
 # タスクの点検の名前（tsuzuki doctor に出る）
 CHECK_ROOT, CHECK_README, CHECK_ALLOW, CHECK_SKILLS, CHECK_CLAUDE_MD = (
     "タスクの置き場所", "タスクの決まり（README.md）", "Claude Code の書き込みの許可",
-    "スキル（task-start・task-handoff）", "CLAUDE.md の決まり")
+    "スキル（task-start・task-handoff・session-recall）", "CLAUDE.md の決まり")
 TASK_CHECK_NAMES = (CHECK_ROOT, CHECK_README, CHECK_ALLOW, CHECK_SKILLS, CHECK_CLAUDE_MD)
 
 
@@ -315,11 +315,12 @@ def task_checks(cfg: Config, *, claude_dir: Path, home: str) -> List[Check]:
     stale = [n for n in TASK_SKILLS if f["skills"][n] and not f["skills_current"][n]]
     if stale:
         # 上書きはしない。古いスキルを消してから、雛形を置き直してもらう
-        checks.append(Check(names[3], "ok", "（古い）%s/skills の %s に、この会話のタスクを引く手順（%s）がありません。"
+        checks.append(Check(names[3], "ok", "（古い）%s/skills の %s に、今の手順（%s）がありません。"
                                             "消してから tsuzuki templates の雛形を置くか、タスクのカードから会話を始める"
-                                            "フォルダーに置いてください" % (where, "・".join(stale), SKILLS_MARK)))
+                                            "フォルダーに置いてください" % (where, "・".join(stale),
+                                                                     "・".join(SKILL_MARKS[n] for n in stale))))
     elif not missing:
-        checks.append(Check(names[3], "ok", "2つともあります"))
+        checks.append(Check(names[3], "ok", "3つともあります"))
     else:
         checks.append(Check(names[3], "ok", "%s/skills にはありません: %s%s" % (where, "、".join(missing), hint)))
     if not f["claude_md"]:

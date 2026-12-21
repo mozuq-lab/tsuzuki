@@ -15,6 +15,7 @@ TEMPLATES: Tuple[Tuple[str, str], ...] = (
     ("templates/claude-md-snippet.md", "CLAUDE.md-snippet.md"),
     ("templates/skills/task-start/SKILL.md", "skills/task-start/SKILL.md"),
     ("templates/skills/task-handoff/SKILL.md", "skills/task-handoff/SKILL.md"),
+    ("templates/skills/session-recall/SKILL.md", "skills/session-recall/SKILL.md"),
 )
 TASKS_ROOT_IN_TEMPLATES = "~/tasks"  # 雛形の中のタスクの置き場所。書き出すときに設定の置き場所に置き換える
 _SNIPPET = "CLAUDE.md-snippet.md"
@@ -30,6 +31,9 @@ README_HEADINGS: Tuple[str, ...] = (WORK_FILES_HEADING, HANDOFF_HEADING)
 WORK_FILES_MARK = "作業用のファイル"  # 決まりの文の目印（この語）
 RULE_HEADING = "## タスクと資料"  # 決まりの文の見出し
 SKILLS_MARK = "session-tasks.json"  # task-start・task-handoff の目印（この会話のタスクを引く手順の語）
+RECALL_MARK = "recall_turns"  # session-recall の目印（台帳のビューを読む手順の語）
+# スキルごとの目印。置いてあるスキルにこの語がなければ古いとする
+SKILL_MARKS = {"task-start": SKILLS_MARK, "task-handoff": SKILLS_MARK, "session-recall": RECALL_MARK}
 
 
 def display_path(path: Path, home: str) -> str:

@@ -2,7 +2,7 @@
 スキル・書き込みの許可を置く。
 
 Tsuzuki が書く場所の例外の1つで、ボタンを押されたときだけ、次の物だけを書く（既にあるものは消さず、変えない）：
-CLAUDE.local.md（末尾に足す）、.claude/skills/task-start・task-handoff の SKILL.md（なければ作る）、
+CLAUDE.local.md（末尾に足す）、.claude/skills/task-start・task-handoff・session-recall の SKILL.md（なければ作る）、
 .claude/settings.local.json の permissions.additionalDirectories（Git のリポジトリならその根。足す）。
 Claude Code の設定ディレクトリの中には書かない。
 """
@@ -15,7 +15,7 @@ from typing import List, Optional, Tuple
 from tsuzuki.doctor import TASK_SKILLS, _additional_dirs_ok, _claude_md_ok
 from tsuzuki.documents import should_scan_place
 from tsuzuki.pathguard import is_inside
-from tsuzuki.export import (README_HEADINGS, RULE_HEADING, SKILLS_MARK, TEMPLATES, WORK_FILES_MARK, readme_missing,
+from tsuzuki.export import (README_HEADINGS, RULE_HEADING, SKILL_MARKS, TEMPLATES, WORK_FILES_MARK, readme_missing,
                             readme_section, template_text)
 from tsuzuki.privacy import os_error_text
 from tsuzuki.taskstart import git_root
@@ -40,7 +40,7 @@ class Prep:
     broad: bool = False
     stale: Tuple[str, ...] = ()
     readme_missing: Tuple[str, ...] = ()  # 古い README にない目印の見出し（export.README_HEADINGS の順）
-    stale_skills: Tuple[str, ...] = ()  # 目印（export.SKILLS_MARK）のない、古いスキルの SKILL.md のパス
+    stale_skills: Tuple[str, ...] = ()  # 目印（export.SKILL_MARKS）のない、古いスキルの SKILL.md のパス
 
 
 def _chain(start: str, stop: Optional[str] = None) -> List[str]:
@@ -110,10 +110,10 @@ def check(start: str, tasks_root: str, *, home: str, claude_dir: str) -> Prep:
     if not all(any(os.path.isfile(str(d / n / "SKILL.md")) for d in skill_dirs) for n in TASK_SKILLS):
         missing.append(SKILLS)
     else:
-        # 置いてあるスキルのうち、この会話のタスクを引く手順のないもの（上書きはしない。消してから置き直してもらう）
+        # 置いてあるスキルのうち、今の手順の目印（SKILL_MARKS）のないもの（上書きはしない。消してから置き直してもらう）
         old_skills = [str(d / n / "SKILL.md") for n in TASK_SKILLS for d in skill_dirs
                       if os.path.isfile(str(d / n / "SKILL.md"))
-                      and SKILLS_MARK not in _text_or(str(d / n / "SKILL.md"), SKILLS_MARK)]
+                      and SKILL_MARKS[n] not in _text_or(str(d / n / "SKILL.md"), SKILL_MARKS[n])]
         if old_skills:
             stale.append(SKILLS)
     allow_file = allow_file_for(start)
@@ -291,7 +291,7 @@ def _template(rel: str, tasks_root_display: str) -> str:
 
 def place_skills(start: str, *, tasks_root_display: str, claude_dir: Optional[str] = None
                  ) -> Tuple[str, List[str], List[str]]:
-    """start の .claude/skills に task-start・task-handoff を置く。(skills のフォルダー, 置いた名前, 前からあって
+    """start の .claude/skills に task-start・task-handoff・session-recall を置く（ないものだけ）。(skills のフォルダー, 置いた名前, 前からあって
     残した名前)。"""
     _need_dir(start, claude_dir)
     skills = os.path.join(start, ".claude", "skills")

@@ -42,7 +42,7 @@ Claude Code は既定では30日たった記録を消します（設定 `cleanup
 | 書く物 | 中身 |
 |---|---|
 | `config.json` | 設定。初回の `tsuzuki serve` か `tsuzuki index` が、既定値を書いて作ります。タスクの画面の「チケットのリンク先」「タスクの置き場所」を保存すると、`ticket_url`・`tasks_root` だけを書き換えます（ほかの項目はそのまま） |
-| `ledger.db` | 台帳（権限 0600）。`ledger.db-wal` と `ledger.db-shm` も一緒にできます。タスクのカードで付けた印（資料と作業用のファイル）と、`task.md` の版（変わるたびの全文。1タスクにつき新しい20版まで）もここに書きます |
+| `ledger.db` | 台帳（権限 0600）。`ledger.db-wal` と `ledger.db-shm` も一緒にできます。タスクのカードで付けた印（資料と作業用のファイル）と、`task.md` の版（変わるたびの全文。1タスクにつき新しい20版まで）もここに書きます。スキル `session-recall` が読むためのビュー（`recall_turns`・`recall_sessions`・`recall_tasks`。中身は持たず、台帳の表を読むだけ）も、開くたびに作ります |
 | `token` | 画面を開くための鍵（権限 0600） |
 | `lineage.jsonl` | フックが書く、親のセッションの記録。フックを入れたときだけできます |
 | `session-tasks.json` | 会話ごとのタスク（権限 0600）。会話の ID ごとに、タスクの名前・`task.md` のパス・チケット・段階・`updated` を書きます。確定か推定（強）で結び付いた会話だけを入れます。台帳を更新するたびに作り直し、中身が変わったときだけ書きます。スキル `task-start`・`task-handoff` と、`--task-context` を付けたフックが読みます |
@@ -309,7 +309,7 @@ VS Code では、フォルダーを開いて窓を出します。そのため、
 | `tsuzuki task new <短い名前> [--title 題] [--ticket 番号] [--repo パス]` | タスクのフォルダーと `task.md` を作る |
 | `tsuzuki task list [--all]` | タスクを一覧する。`--all` で完了も出す |
 | `tsuzuki vscode install [--vsix ファイル]` | VS Code のターミナルで再開し、「窓へ移る」でその会話のターミナルを選ぶ拡張を入れる（入れ直しも同じ）。`--vsix` を付けると、入れずにファイルに書き出す |
-| `tsuzuki templates <出力先>` | 導入物の雛形（決まり・CLAUDE.md に足す数行・スキル2つ）を書き出す |
+| `tsuzuki templates <出力先>` | 導入物の雛形（決まり・CLAUDE.md に足す数行・スキル3つ）を書き出す |
 | `tsuzuki doctor [--report ファイル]` | 環境を点検する。`--report` を付けると診断ファイルも書く |
 | `tsuzuki hook session-start [--task-context]` | フックから呼ばれる。自分で実行するものではない。`--task-context` を付けると、再開・圧縮・分岐で始まった会話に、そのタスクを1行で知らせる |
 | `tsuzuki --version` | 版を出す |
@@ -454,7 +454,7 @@ Tsuzuki が `~/tasks` に書くのは、新しいタスクのフォルダーと 
 | ボタン | 書く物 |
 |---|---|
 | 「足す」（CLAUDE.local.md の決まり） | `CLAUDE.local.md` の末尾に、決まりの文（`tsuzuki templates` の `CLAUDE.md-snippet.md` と同じもの）を足します。なければ作ります。決まりが古いときは、足りない「作業用のファイル」の1行だけを足します（ファイルに `## タスクと資料` の見出しがなければ、見出しも付けます）。前から書いてある文は1バイトも変えません |
-| 「置く」（スキル） | `.claude/skills/task-start/SKILL.md` と `.claude/skills/task-handoff/SKILL.md`。すでにあるものは残します |
+| 「置く」（スキル） | `.claude/skills/task-start/SKILL.md`・`.claude/skills/task-handoff/SKILL.md`・`.claude/skills/session-recall/SKILL.md`。すでにあるものは残し、ないものだけを置きます |
 | 「足す」（書き込みの許可） | `.claude/settings.local.json`（Git のリポジトリなら、その一番上のフォルダーのもの）の `permissions.additionalDirectories` に、タスクの置き場所を足します。なければ作ります。ほかの項目はそのままです。JSON として読めないときは書きません |
 
 どれも、シンボリックリンクと、書き込めないファイルには書かず、理由を出します。
@@ -479,6 +479,7 @@ Tsuzuki が `~/tasks` に書くのは、新しいタスクのフォルダーと 
    | `CLAUDE.md-snippet.md` | 中身を `~/.claude/CLAUDE.md` の末尾に足す |
    | `skills/task-start/SKILL.md` | `~/.claude/skills/task-start/SKILL.md` |
    | `skills/task-handoff/SKILL.md` | `~/.claude/skills/task-handoff/SKILL.md` |
+   | `skills/session-recall/SKILL.md` | `~/.claude/skills/session-recall/SKILL.md` |
 
 2. 決まりを置きます。
 
@@ -496,7 +497,7 @@ Tsuzuki が `~/tasks` に書くのは、新しいタスクのフォルダーと 
    |---|---|
    | 決まりのファイル | `<置き場所>/README.md`（手順2と同じ雛形。今あるファイルは上書きしません）。README が古い（△ と「（古い）」が付く）ときは「足す」になり、末尾に足りない節だけを足します |
    | CLAUDE.local.md の決まり | 会話を始めるフォルダーの `CLAUDE.local.md` の末尾に、タスクの決まり（`<置き場所>/README.md` を読む文）を足します。決まりが古いときは、足りない「作業用のファイル」の1行だけを足します。「1行をコピー」で、その1行をコピーして `~/.claude/CLAUDE.md` に自分で足すこともできます |
-   | スキル | 会話を始めるフォルダーの `.claude/skills/` に、`task-start` と `task-handoff` を置きます |
+   | スキル | 会話を始めるフォルダーの `.claude/skills/` に、`task-start`・`task-handoff`・`session-recall` を置きます |
    | 書き込みの許可 | 会話を始めるフォルダー（Git のリポジトリならその一番上のフォルダー）の `.claude/settings.local.json` の `permissions.additionalDirectories` に、タスクの置き場所の絶対パスを足します。これで、そこで始めた会話から、タスクのフォルダーに書き込めます（タスクの置き場所が会話を始めるフォルダーと同じか、その中にあるときは要りません）。足した後も、書き込みでは許可の確認が出ます |
 
    「すでにある」かどうかは、Claude Code が読む場所で見ます。決まりの文は、そのフォルダーと親フォルダーの `CLAUDE.md`・`CLAUDE.local.md`・`.claude/CLAUDE.md` と `~/.claude/CLAUDE.md` に、置き場所の `README.md` のパスがあれば整っているとします。決まりが今の版かは、目印で見ます。README は `## 作業用のファイル` と `## 引き継ぎを書くとき` の見出しの行がどちらもあるか（ない方を「足す」で足します）、決まりの文は、同じファイルのどれかに「作業用のファイル」の語があるかです。読めない README は古いとしません。スキルは、そのフォルダーからリポジトリの一番上までの `.claude/skills/` と `~/.claude/skills/` を見ます。スキルが今の版かは、`SKILL.md` に `session-tasks.json` の語（この会話のタスクを引く手順）があるかで見て、なければ「（古い）」と出します。古いスキルは上書きしないので、そのファイルを消してから「置く」を押してください（`tsuzuki doctor` の「スキル」も同じく「（古い）」と出します）。書き込みの許可は、`settings.local.json`・`.claude/settings.json`・`~/.claude/settings.json` を見ます。
@@ -508,6 +509,7 @@ Tsuzuki が `~/tasks` に書くのは、新しいタスクのフォルダーと 
    .claude/settings.local.json
    .claude/skills/task-start/
    .claude/skills/task-handoff/
+   .claude/skills/session-recall/
    ```
 
    すべてのプロジェクトの会話に同じ決まりを効かせたいときは、従来どおり `~/.claude` に置くこともできます（任意）。手順1で書き出した `CLAUDE.md-snippet.md` の中身を `~/.claude/CLAUDE.md` の末尾に足し（同じ操作を2回すると同じ文が2回入ります）、`~/.claude/settings.json` の `permissions.additionalDirectories` に**絶対パス**でタスクの置き場所を足し（例 `"additionalDirectories": ["/Users/<名前>/tasks"]`）、スキル2つを `~/.claude/skills/` にコピーします。どちらの置き方でも、`tsuzuki doctor` と、カードの準備は整っているとみなします。
@@ -525,7 +527,7 @@ Tsuzuki が `~/tasks` に書くのは、新しいタスクのフォルダーと 
    | タスクの置き場所 | `~/tasks`（設定 `tasks_root`）があるか |
    | タスクの決まり（README.md） | `~/tasks/README.md` があり、「作業用のファイル」と「引き継ぎを書くとき」の節があるか（なければ ⚠ で、ない節の名前を出します） |
    | Claude Code の書き込みの許可 | `~/.claude/settings.json` の `additionalDirectories` にタスクの置き場所があるか（なくても ✔ で、「ありません」と出ます。タスクのカードから、会話を始めるフォルダーに置けます） |
-   | スキル（task-start・task-handoff） | `~/.claude/skills` に2つのスキルがあるか（同じく、なくても ✔） |
+   | スキル（task-start・task-handoff・session-recall） | `~/.claude/skills` に3つのスキルがあるか（同じく、なくても ✔） |
    | CLAUDE.md の決まり | `~/.claude/CLAUDE.md` に `~/tasks/README.md` のパスがあるか（同じく、なくても ✔）。パスがあって「作業用のファイル」の1行がなければ、✔ のまま、足す1行を出します |
 
    ⚠ や ✘ が出たら、その行の指示に従って直し、もう一度実行します。
@@ -544,6 +546,8 @@ Tsuzuki が `~/tasks` に書くのは、新しいタスクのフォルダーと 
 - 画面の「タスク」の「＋ 新しいタスク」から作る。ワークスペース（`.code-workspace`）もここで決められます。確かめ方と、`folders` の先頭に `{ "path": "." }` を足すことは、「設定を変える」と同じです。だめなワークスペースのときは、タスクを作らずに理由を出します
 
 **引き継ぐ。** 作業を区切るときに、Claude に「引き継ぎを書いて」「今日はここまで」と頼みます（スキル `task-handoff`）。`task.md` の `現在地`・`次の一手`・`待っていること` を、その会話の内容で書き直します。次の会話は、ここから始められます。
+
+**過去の会話を探す。** Claude に「前にやった〇〇の会話は？」「あのとき何て決めた？」と聞くと、スキル `session-recall` が Tsuzuki の台帳から探します。使うのは `sqlite3 -readonly` だけで、台帳の読むだけのビュー（`recall_turns`・`recall_sessions`・`recall_tasks`）と全文検索の索引を読みます。3文字以上の語は全文検索で、2文字以下の語は `LIKE` で探し、新しい順に20件まで、本文は1件200字まで出します。見つかった会話の題・場所・日時・結び付いたタスクを示し、続きをしたいときは再開のコマンドも示します。ビューは Tsuzuki が台帳を開くたびに作るので、この版より前に作った台帳では、スキルが「Tsuzuki を一度開いてください」と伝えて止まります。そのときは `tsuzuki serve` か `tsuzuki index` を一度実行してください。台帳を開けず、エラーが `-wal`・`-shm` のファイルを言っているときだけ、`immutable=1` を付けて1回だけ開き直します。
 
 決まりの README の「引き継ぎを書くとき」の節により、頼まなくても、あなたが「ブランチを切った」「コミットした」「PR を作った」「今日はここまで」と知らせたときに、Claude が `task.md` を書き直し、1行で知らせます。タスクの一覧の行には「引き継ぎ後 N回」と出ます。N は、確定か推定（強）で結び付いた会話でのあなたの入力のうち、`task.md` の `updated` から60秒より後のものの数です（`updated` がなければ `task.md` の更新時刻から数えます）。10回以上になると目立つ色になるので、引き継ぎを書き直す目安にしてください。
 
@@ -632,8 +636,9 @@ Claude Code 側の準備は、タスクのカードの「Claude で使う準備�
 - 外部へは通信しません。モデルを呼ばないので、トークンも消費しません。Claude の認証情報は読みません
 - 外部のコマンド（`open`、`osascript`、`ps`、`tsuzuki doctor` が使う `claude`）は、シェルを通さずに実行します
 - 拡張 Tsuzuki Terminal に渡す URI には、乱数の依頼の ID だけを載せます。実行するコマンドとフォルダーは、Tsuzuki が `~/.tsuzuki/vscode-requests/` に書いた依頼にだけあります。そのため、Web ページなどがこの URI を開いても、Tsuzuki が書いていない依頼は実行されません。拡張は依頼を読んだら消し、2分より古い依頼は使いません
-- タスクのカードの「Claude で使う準備」は、ボタンを押したときだけ、そのタスクの会話を始めるフォルダーの `CLAUDE.local.md`・`.claude/skills/task-start/`・`.claude/skills/task-handoff/`・`.claude/settings.local.json`（Git のリポジトリならその一番上のフォルダーのもの）だけに書きます。今ある内容は消さず、JSON として読めないファイル・シンボリックリンク・書き込めないファイル・`~/.claude` の中は断ります
+- タスクのカードの「Claude で使う準備」は、ボタンを押したときだけ、そのタスクの会話を始めるフォルダーの `CLAUDE.local.md`・`.claude/skills/task-start/`・`.claude/skills/task-handoff/`・`.claude/skills/session-recall/`・`.claude/settings.local.json`（Git のリポジトリならその一番上のフォルダーのもの）だけに書きます。今ある内容は消さず、JSON として読めないファイル・シンボリックリンク・書き込めないファイル・`~/.claude` の中は断ります
 - `task.md` の版は台帳（権限 0600）だけに残し、ほかの場所には書きません
+- スキル `session-recall` は、台帳を `sqlite3 -readonly` で読むだけです（台帳には書けません）。SQL は `<<'SQL'` のヒアドキュメントで渡すので、探す語をシェルが解釈しません。スキルが使う道具は、スキルの見出し情報の `allowed-tools` で `sqlite3 -readonly` だけにしてあります。台帳には会話の本文が入っているので、見つけた文は Claude の会話に入ります。入れたくない会話は「台帳から消す」で消せます
 - タスクのゴミ箱への移動は、画面で頼まれたときだけ、置き場所の直下のタスクのフォルダー（`shared` と `.`・`_` で始まる名前を除く）に限って行います。消さずにゴミ箱へ動かし、置き場所の外や `~/.claude` の中は断ります
 - 片付け候補のファイルのゴミ箱への移動も、画面で頼まれたときだけ、1つずつ行います。サーバーがそのタスクのカードを作り直し、片付け候補として並ぶファイル（★ のないもの。`task.md` は入りません）か確かめ、動かす直前に、ふつうのファイルでリンクでないこと、実体がタスクのフォルダーの中にあることを確かめます。違えば断ります
 - 「この資料で新しい会話」は、サーバーがそのタスクのカードを作り直し、資料か作業用のファイルとして並ぶパスか確かめてから始めます。画面で書き換えた依頼は、2,000字までで改行や制御文字のないものだけを受け付けます。モデルは sonnet・opus・haiku のどれかだけです。依頼は、ほかの「新しい会話」と同じく、シェルの引用（`shlex.quote`）と AppleScript の文字列の引用を通して渡し、コマンドの文に生のまま混ぜません
@@ -706,7 +711,7 @@ rm ~/.claude/projects/*/<ID>.jsonl
 
 Tsuzuki が足した `{ "path": "." }` の行は、あなたの `.code-workspace` に残ります。要らなければ手で消してください。
 
-Tsuzuki が足した `CLAUDE.local.md` の文、`.claude/skills/task-start/`・`.claude/skills/task-handoff/`、`.claude/settings.local.json` の `additionalDirectories` の1行は、タスクの会話を始めたフォルダーに残ります。要らなければ手で消してください。Tsuzuki は `~/.claude` に何も書いていないので、ほかに片づける物はありません。
+Tsuzuki が足した `CLAUDE.local.md` の文、`.claude/skills/task-start/`・`.claude/skills/task-handoff/`・`.claude/skills/session-recall/`、`.claude/settings.local.json` の `additionalDirectories` の1行は、タスクの会話を始めたフォルダーに残ります。要らなければ手で消してください。Tsuzuki は `~/.claude` に何も書いていないので、ほかに片づける物はありません。
 
 ## 困ったとき
 

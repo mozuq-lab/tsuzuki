@@ -1168,7 +1168,7 @@ class TaskServerTest(ServerCase):
         self.assertEqual(names, ["決まりのファイル", "CLAUDE.local.md の決まり", "スキル", "書き込みの許可"])
         self.assertEqual(whats, ["%s/README.md がありません" % root,
                                  "%s/CLAUDE.local.md に、タスクの決まりを読む文を足します" % proj,
-                                 "task-start・task-handoff を %s/.claude/skills に置きます" % proj,
+                                 "task-start・task-handoff・session-recall を %s/.claude/skills に置きます" % proj,
                                  "%s/.claude/settings.local.json の additionalDirectories に、タスクの置き場所を足します"
                                  % proj])
         self.assertIn("このタスクの会話を始めるフォルダー（%s）に置きます" % proj, html.unescape(card))

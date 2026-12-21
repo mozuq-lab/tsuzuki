@@ -93,7 +93,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="入れずに、VSIX のファイルを書き出すだけにする（手で入れるとき）")
     vi.set_defaults(func=cmd_vscode_install)
     vs.set_defaults(func=cmd_task, task_parser=vs)
-    tp = sub.add_parser("templates", help="導入物の雛形（タスクの決まり・CLAUDE.md に足す数行・スキル2つ）を書き出す",
+    tp = sub.add_parser("templates", help="導入物の雛形（タスクの決まり・CLAUDE.md に足す数行・スキル3つ）を書き出す",
                         description="書き出すだけで、決まった場所には置かない。置く場所は書き出した後に出す")
     tp.add_argument("out", metavar="出力先", help="書き出すフォルダー（同じ名前のファイルがあれば何も書かない）")
     tp.set_defaults(func=cmd_templates)

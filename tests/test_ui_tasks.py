@@ -312,7 +312,7 @@ class UiTasksTest(SafeMarkup, unittest.TestCase):
         self.assertEqual(re.findall(r'<div class="prep-what">([^<]*)</div>', html), [
             "~/tasks/README.md がありません",
             "~/dev/app/CLAUDE.local.md に、タスクの決まりを読む文を足します",
-            "task-start・task-handoff を ~/dev/app/.claude/skills に置きます",
+            "task-start・task-handoff・session-recall を ~/dev/app/.claude/skills に置きます",
             "~/dev/app/.claude/settings.local.json の additionalDirectories に、タスクの置き場所を足します"])
         self.assertEqual(len(m.tags_with("data-action", "tasks-readme")), 1)
         prep = m.tags_with("data-action", "task-prep")
@@ -345,7 +345,7 @@ class UiTasksTest(SafeMarkup, unittest.TestCase):
                          ["△ 決まりのファイル（古い）", "△ スキル（古い）"])
         self.assertEqual(re.findall(r'<div class="prep-what">([^<]*)</div>', html), [
             "~/tasks/README.md に「引き継ぎを書くとき」の節がありません。末尾に足します",
-            "~/.claude/skills/task-start/SKILL.md に、この会話のタスクを引く手順がありません。上書きはしないので、"
+            "~/.claude/skills/task-start/SKILL.md に、今の手順がありません。上書きはしないので、"
             "消してから「置く」を押すと、~/dev/app/.claude/skills に今のスキルを置きます"])
         self.assertIn('data-action="task-prep" data-item="skills">置く</button>', html)
 

@@ -95,7 +95,24 @@ CREATE TABLE IF NOT EXISTS session_pr_said (session_id TEXT PRIMARY KEY, ts TEXT
 CREATE TABLE IF NOT EXISTS task_md_versions (id INTEGER PRIMARY KEY, task TEXT NOT NULL, saved_at TEXT NOT NULL,
   md_mtime REAL NOT NULL DEFAULT 0, text TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS task_md_versions_task ON task_md_versions(task, id);
+CREATE VIEW IF NOT EXISTS recall_sessions AS
+  SELECT s.id, s.kind, COALESCE(NULLIF(s.custom_title, ''), NULLIF(s.agent_name, ''), NULLIF(s.ai_title, ''),
+           s.first_prompt) AS title,
+         p.display AS place, s.cwd, s.branch, s.started_at, s.ended_at, s.n_prompts, s.recap, s.first_prompt,
+         s.last_prompt, s.transcript_exists,
+         (SELECT group_concat(ts.task, ',') FROM task_sessions ts
+           WHERE ts.session_id = s.id AND ts.confidence IN ('confirmed', 'strong')) AS tasks
+  FROM sessions s LEFT JOIN places p ON p.id = s.place_id WHERE s.kind != 'empty';
+CREATE VIEW IF NOT EXISTS recall_turns AS
+  SELECT m.id, m.session_id, m.turn, m.ts, m.role, m.text
+  FROM messages m;
+CREATE VIEW IF NOT EXISTS recall_tasks AS
+  SELECT t.name, t.title, t.stage, t.waiting, t.ticket, t.branch, t.path, t.path || '/task.md' AS task_md, t.updated,
+         json_extract(t.sections, '$."現在地"') AS now, json_extract(t.sections, '$."次の一手"') AS next
+  FROM tasks t;
 """
+# 過去の会話を探すスキル（session-recall）が読む、読むだけのビュー（recall_*）。スキルは sqlite3 -readonly で
+# これらと messages_fts だけを読む。列を変えるときは、スキルの SQL（templates/skills/session-recall）も変える
 # 版6に上げたときに付ける印。次の更新が、台帳の本人の入力から PR の発言（session_pr_said）を拾い直す（indexer）
 RESCAN_PR_SAID_KEY = "rescan_pr_said"
 # 版を上げたときに付ける印。次の更新が、記録の残っているセッションを新しい読み方で読み直す（indexer）

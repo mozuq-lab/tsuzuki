@@ -59,6 +59,21 @@ class StoreTest(unittest.TestCase):
         self.assertIsNone(get_meta(conn, RESCAN_PR_SAID_KEY))
         self.assertEqual([r[1] for r in conn.execute("PRAGMA table_info(task_pins)")], ["task", "path", "at"])
 
+    def test_recall_views_are_created_on_every_open(self):
+        # 過去の会話を探すスキルが読むビュー。版6のままの台帳にも、開くたびに作る
+        views = {"recall_turns", "recall_sessions", "recall_tasks"}
+        conn = make_ledger(self.tmp)
+        self.assertEqual({r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'view'")}, views)
+        with conn:
+            for name in views:
+                conn.execute("DROP VIEW %s" % name)
+        conn.close()
+        conn = make_ledger(self.tmp)
+        self.assertEqual({r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'view'")}, views)
+        self.assertEqual([r[1] for r in conn.execute("PRAGMA table_info(recall_turns)")],
+                         ["id", "session_id", "turn", "ts", "role", "text"])
+        self.assertEqual(get_meta(conn, "schema_version"), "6")
+
     def test_upgrade_from_v4_adds_the_pins_table_without_rereading(self):
         conn = make_ledger(self.tmp)
         with conn:

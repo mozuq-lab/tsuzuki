@@ -36,7 +36,8 @@ HANDOFF_SECTION = (
     "  - 本人が、ブランチを切った・コミットした・PR を作った・今日はここまで、と知らせたとき\n"
     "- 書き方は「引き継ぎは task.md に書く」のとおり\n"
     "- 書いたら「task.md の引き継ぎを書き直しました」のように1行で知らせる\n")
-EXPORTED = ["tasks/README.md", "CLAUDE.md-snippet.md", "skills/task-start/SKILL.md", "skills/task-handoff/SKILL.md"]
+EXPORTED = ["tasks/README.md", "CLAUDE.md-snippet.md", "skills/task-start/SKILL.md", "skills/task-handoff/SKILL.md",
+            "skills/session-recall/SKILL.md"]
 
 
 class TemplateTextTest(unittest.TestCase):
@@ -71,7 +72,10 @@ class TemplateTextTest(unittest.TestCase):
         lookup = ("session-tasks.json", "${CLAUDE_SESSION_ID}")
         for name, words in (("task-start", ("tsuzuki task new", "gh issue view", "gh issue create", "@") + lookup),
                             ("task-handoff", ("date '+%Y-%m-%dT%H:%M'", "tsuzuki task list", "現在地", "次の一手")
-                             + lookup)):
+                             + lookup),
+                            ("session-recall", ("sqlite3 -readonly", "<<'SQL'", "recall_turns", "recall_sessions",
+                                                "recall_tasks", "messages_fts MATCH", "immutable=1", "LIMIT 20",
+                                                "Tsuzuki を一度開いてください"))):
             text = template_text("templates/skills/%s/SKILL.md" % name, tasks_root_display="~/tasks")
             front = text.split("---")[1]
             self.assertIn("name: %s\n" % name, front)
@@ -165,6 +169,8 @@ class CliTest(_TmpCase):
             % (self.out / "skills" / "task-start" / "SKILL.md"),
             "書き出しました: %s → ~/.claude/skills/task-handoff/SKILL.md に置く"
             % (self.out / "skills" / "task-handoff" / "SKILL.md"),
+            "書き出しました: %s → ~/.claude/skills/session-recall/SKILL.md に置く"
+            % (self.out / "skills" / "session-recall" / "SKILL.md"),
         ])
         self.assertIn("~/tasks/README.md", (self.out / "CLAUDE.md-snippet.md").read_text(encoding="utf-8"))
         self.assertFalse(self.claude.exists())  # Claude Code の設定ディレクトリには何も書かない
