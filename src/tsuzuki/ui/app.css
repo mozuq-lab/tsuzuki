@@ -607,6 +607,7 @@ mark.find.cur { background: var(--find-current); box-shadow: 0 0 0 1px var(--fin
 .diff-del { color: var(--gone-text); text-decoration: line-through; }
 .task-card .trash-file { flex: none; margin-left: .35rem; padding: 0 .3rem; border: 1px solid var(--border); border-radius: 5px; background: var(--bg-primary); font-size: .85em; cursor: pointer; }
 .task-card .trash-file:hover { border-color: var(--accent); }
+.row .m .after-handoff { white-space: nowrap; }
 .row .m .after-handoff.many { padding: 0 .3rem; border-radius: 4px; color: var(--warn-text); background: var(--warn-bg); font-weight: 600; }  /* 引き継ぎ後の入力が多い */
 .doc[data-doc]:hover .p { color: var(--accent); text-decoration: underline; }
 .doc .p { overflow: hidden; text-overflow: ellipsis; }

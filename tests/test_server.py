@@ -2351,6 +2351,7 @@ class TaskServerTest(ServerCase):
                                 (dict(prompt="  "), server.EMPTY_PROMPT),
                                 (dict(prompt="あ" * (server.DOC_PROMPT_CHARS + 1)), server.LONG_PROMPT),
                                 (dict(prompt="読んで\nrm -rf ~"), server.CONTROL_IN_PROMPT),
+                                (dict(prompt="--dangerously-skip-permissions"), server.DASH_PROMPT),
                                 (dict(task="2026-99-99-x"), "台帳にないタスクです")):
             with self.subTest(change=change):
                 answer = self.action("/api/task-doc-conversation", dict(body, **change)).json()

@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 from tsuzuki.taskindex import forget_task, move_task
-from tsuzuki.taskversions import (FRONT, VERSIONS_KEPT, list_versions, long_sections, save_version, section_diff,
+from tsuzuki.taskversions import (FRONT, VERSION_MAX_CHARS, VERSIONS_KEPT, list_versions, long_sections, save_version, section_diff,
                                   split_sections, version_diff)
 from tests.fixtures import make_ledger
 
@@ -32,6 +32,9 @@ class VersionsTest(unittest.TestCase):
         self.assertEqual(versions[0].saved_at, "2026-12-01T00:00:24.000Z")  # 新しい順
         self.save(MD, task="b")
         self.assertEqual(len(list_versions(self.conn, "b")), 1)  # ほかのタスクの版は減らさない
+        # 長すぎる task.md は版に残さない
+        self.assertFalse(self.save("あ" * (VERSION_MAX_CHARS + 1), task="b", n=1))
+        self.assertEqual(len(list_versions(self.conn, "b")), 1)
 
     def test_versions_move_with_a_rename_and_go_with_the_trash(self):
         self.save(MD)

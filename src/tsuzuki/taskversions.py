@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
 VERSIONS_KEPT = 20
+VERSION_MAX_CHARS = 512 * 1024  # これより長い task.md は版に残さない（台帳を膨らませない）
 LONG_SECTION_CHARS = 1000  # 「決めたこと」「現在地」がこの字数を超えたら、カードに「長い」と出す
 LONG_SECTIONS = ("現在地", "決めたこと")
 FRONT = "見出し情報"  # 先頭の --- で囲んだ所
@@ -35,7 +36,10 @@ class SectionDiff:
 
 
 def save_version(conn: sqlite3.Connection, task: str, text: str, *, md_mtime: float, now_iso: str) -> bool:
-    """最新の版と中身が違えば、新しい版として足し、古い版を VERSIONS_KEPT まで減らす。足したら True。"""
+    """最新の版と中身が違えば、新しい版として足し、古い版を VERSIONS_KEPT まで減らす。足したら True。
+    VERSION_MAX_CHARS より長い中身は残さない。"""
+    if len(text) > VERSION_MAX_CHARS:
+        return False
     latest = conn.execute("SELECT text FROM task_md_versions WHERE task = ? ORDER BY id DESC LIMIT 1",
                           (task,)).fetchone()
     if latest is not None and latest[0] == text:
@@ -123,14 +127,14 @@ def section_diff(old: str, new: str) -> List[SectionDiff]:
         if h in seen:
             continue
         seen.add(h)
-        added, removed = [], []
-        for line in difflib.ndiff(old_map.get(h, []), new_map.get(h, [])):
-            if line[2:].strip() == "":
-                continue
-            if line.startswith("+ "):
-                added.append(line[2:])
-            elif line.startswith("- "):
-                removed.append(line[2:])
+        a, b = old_map.get(h, []), new_map.get(h, [])
+        added, removed = [], []  # type: List[str], List[str]
+        # 行ごとに比べるだけ（ndiff は行の中の違いまで探すので、長い欄で遅い）
+        for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+            if tag in ("delete", "replace"):
+                removed += [line for line in a[i1:i2] if line.strip()]
+            if tag in ("insert", "replace"):
+                added += [line for line in b[j1:j2] if line.strip()]
         if added or removed:
             out.append(SectionDiff(h, added, removed))
     return out

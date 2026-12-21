@@ -51,7 +51,7 @@ from tsuzuki.store import LEDGER_FILENAME, get_meta, open_ledger, set_meta
 from tsuzuki.taskindex import ROOT_KEY, forget_task, move_task, refresh_task, reset_task_index
 from tsuzuki.tasklinks import link_tasks, set_override
 from tsuzuki.taskprep import TaskPrepError
-from tsuzuki.taskpins import add_pin, remove_pin
+from tsuzuki.taskpins import add_pin, remove_pin, task_pins
 from tsuzuki.taskrename import current_path, rewrite_doc_links
 from tsuzuki.taskstart import start_dir
 from tsuzuki.tasks import SHARED_DIR, TASK_MD, is_task_dir_name, parse_task_md, stage_label, task_title, within
@@ -171,6 +171,7 @@ _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")  # 依頼に入
 EMPTY_PROMPT = "依頼が空です"
 LONG_PROMPT = "依頼は %d 字までにしてください" % DOC_PROMPT_CHARS
 CONTROL_IN_PROMPT = "依頼に改行や制御文字は使えません"
+DASH_PROMPT = "依頼は「-」で始められません（claude のオプションと読まれるため）"
 NOT_CLEANUP = "このタスクのカードに、片付け候補として並んでいるファイルではありません"
 FILE_TRASHED = "%s をゴミ箱に入れました。戻すときは、Finder でゴミ箱からタスクのフォルダーへドラッグしてください"
 TASK_STATUSES = ("open", "done", "all")  # 一覧と左の状況の絞り込み（空は open）
@@ -1639,7 +1640,7 @@ def _api_task_conversation(app: App, data: Dict[str, Any]) -> Dict[str, Any]:
 
 def _api_task_doc_conversation(app: App, data: Dict[str, Any]) -> Dict[str, Any]:
     """タスクのカードの資料か作業用のファイルを読む依頼で、新しい会話を始める。path はサーバーが作り直したその
-    タスクの資料の一覧か作業用のファイルの一覧（上限で切る前。カードと同じ読み方）にあるものだけ。依頼は画面で
+    タスクの資料の一覧か作業用のファイルの一覧（上限で切る前。カードと同じ読み方）か、印を付けた資料にあるものだけ。依頼は画面で
     書き換えられるので、長さと文字を確かめる。model は MODELS のどれかか空（指定しない）。copy なら何も起動せず、
     貼り付けるコマンドを command で返す。"""
     task, path, how = _task_text(data, "task"), _task_text(data, "path"), _task_text(data, "how")
@@ -1652,14 +1653,19 @@ def _api_task_doc_conversation(app: App, data: Dict[str, Any]) -> Dict[str, Any]
         return _task_failed(LONG_PROMPT)
     if _CONTROL_CHARS.search(prompt):
         return _task_failed(CONTROL_IN_PROMPT)
+    if prompt.startswith("-"):  # 引用しても、claude は - で始まる引数をオプションと読む
+        return _task_failed(DASH_PROMPT)
     cfg = app.cfg
     with app.connect() as conn:
-        if _task_folder(conn, task) is None:
+        folder = _task_folder(conn, task)
+        if folder is None:
             return _task_failed(UNKNOWN_TASK)
         scan = dict(home=app.home, exclude_dirs=cfg.doc_scan.exclude_dirs, max_depth=cfg.doc_scan.max_depth,
                     doc_extensions=cfg.doc_extensions, max_files=cfg.doc_scan.max_files)
+        # 印を付けた資料は、会話を外したあとなど一覧になくてもカードに並ぶ（印は一覧にあるパスにしか付けられない）
         if path not in taskviews.task_doc_paths(conn, task, **scan) and \
-                path not in taskviews.task_work_paths(conn, task, **scan):
+                path not in taskviews.task_work_paths(conn, task, **scan) and \
+                path not in task_pins(conn, task, folder):
             return _task_failed(NOT_TASK_DOC)
         out = start_conversation(conn, task, how, cfg=cfg, runner=app.runner, sleep=app.sleep,
                                  terminal=app.vscode_terminal(), workspace=_task_workspace(app, conn, task),

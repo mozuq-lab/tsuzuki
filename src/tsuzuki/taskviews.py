@@ -341,7 +341,9 @@ def _prompts_after_handoff(conn: sqlite3.Connection, r: sqlite3.Row, sessions: S
     reference = _handoff_reference(r)
     if reference is None or not sessions:
         return 0
-    after, ids, n = _iso(reference), [s["id"] for s in sessions], 0  # 台帳の時刻（…:SS.sssZ）と文字で比べる
+    after, n = _iso(reference), 0  # 台帳の時刻（…:SS.sssZ）と文字で比べる
+    # 引き継ぎより前に終わった会話には、後の入力がない（その会話の入力を数えに行かない）
+    ids = [s["id"] for s in sessions if not s["ended_at"] or s["ended_at"] > after]
     for i in range(0, len(ids), 500):
         chunk = ids[i:i + 500]
         n += conn.execute("SELECT COUNT(*) FROM messages WHERE role = 'user' AND ts > ? AND session_id IN (%s)"

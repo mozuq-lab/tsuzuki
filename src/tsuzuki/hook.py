@@ -120,7 +120,8 @@ def task_context_line(data: dict, ledger_dir: Path) -> Optional[str]:
     if isinstance(entry.get("updated"), str) and entry["updated"].strip():
         parts.append("引き継ぎ " + entry["updated"].strip().replace("T", " "))
     shown = " ".join(entry["task_md"].split("\n"))
-    ref = '@"%s"' % shown if " " in shown else "@" + shown  # tasks.at_reference と同じ形
+    # tasks.at_reference と同じ形（空白を含み " を含まないパスは @"…"）
+    ref = '@"%s"' % shown if '"' not in shown and any(c.isspace() for c in shown) else "@" + shown
     # @ のパスは空白で終わるので、後ろに空白を置く
     return "Tsuzuki: この会話のタスクは %s %sです。区切りでは task.md を書き直してください。" % (
         ref, "（%s）" % "・".join(parts) if parts else "")
