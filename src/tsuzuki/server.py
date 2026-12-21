@@ -599,6 +599,7 @@ def _page(app: App) -> bytes:
         has_tasks = conn.execute("SELECT 1 FROM tasks LIMIT 1").fetchone() is not None
     for mark, value in (("{{CSRF}}", app.csrf), ("{{RESUME_DEFAULT}}", app.cfg.resume_default),
                         ("{{HEADLESS_IN_LIST}}", "1" if app.cfg.headless_in_list else "0"),
+                        ("{{FORKS_IN_LIST}}", "1" if app.cfg.forks_in_list else "0"),
                         ("{{HAS_TASKS}}", "1" if has_tasks else "0")):
         page = page.replace(mark, html.escape(str(value), quote=True))
     return page.encode("utf-8")
@@ -693,17 +694,22 @@ def _frag_places(app: App, conn: sqlite3.Connection, _: None, p: _Params) -> str
 
 
 def _frag_list(app: App, conn: sqlite3.Connection, _: None, p: _Params) -> str:
-    """一覧。上限（views.LIST_LIMIT）で切ったかもしれないときだけ、条件に合う数を数えて知らせに出す。"""
+    """一覧。上限（views.LIST_LIMIT）で切ったかもしれないときだけ、条件に合う数を数えて知らせに出す。
+    「分岐元も並べる」でなければ、分岐元を分岐先の行の下に畳む（数も畳んだ後の行で数える）。"""
     place, days = p.number("place"), p.days(LIST_DAYS)
     headless = p.flag("headless", bool(app.cfg.headless_in_list))
-    limit = views.LIST_LIMIT
+    fold = not p.flag("forks", bool(app.cfg.forks_in_list))
+    limit, live = views.LIST_LIMIT, app.live()
     rows = views.list_sessions(conn, place_id=place, days=days, include_headless=headless, limit=limit,
-                               live=app.live())
+                               live=live, fold_forks=fold)
     total = len(rows)
     if total >= limit:
-        total = views.count_sessions(conn, place_id=place, days=days, include_headless=headless)
+        total = views.count_sessions(conn, place_id=place, days=days, include_headless=headless, fold_forks=fold,
+                                     live=live)
+    forks = views.fork_sources(conn, rows, place_id=place, days=days, include_headless=headless,
+                               live=live) if fold else {}
     return ui_render.frag_session_list(rows, selected=p.session("s"), total=total, place_id=place, days=days,
-                                       headless=headless)
+                                       headless=headless, forks=forks)
 
 
 def _frag_search(app: App, conn: sqlite3.Connection, _: None, p: _Params) -> str:

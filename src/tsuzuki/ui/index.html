@@ -6,6 +6,7 @@
 <meta name="tsuzuki-csrf" content="{{CSRF}}">
 <meta name="tsuzuki-resume-default" content="{{RESUME_DEFAULT}}">
 <meta name="tsuzuki-headless-in-list" content="{{HEADLESS_IN_LIST}}">
+<meta name="tsuzuki-forks-in-list" content="{{FORKS_IN_LIST}}">
 <meta name="tsuzuki-has-tasks" content="{{HAS_TASKS}}">
 <title>Tsuzuki</title>
 <link rel="icon" href="data:,">
@@ -46,6 +47,7 @@
 <div id="list-opts">
 <div class="ph">表示</div>
 <label class="opt"><input type="checkbox" id="opt-headless"><span>ヘッドレスも並べる</span></label>
+<label class="opt" id="opt-forks-row"><input type="checkbox" id="opt-forks"><span>分岐元も並べる</span></label>
 <label class="opt" id="opt-days-row"><span>期間</span><select id="opt-days">
 <option value="7">7日</option>
 <option value="30">30日</option>

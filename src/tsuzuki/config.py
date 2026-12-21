@@ -53,6 +53,7 @@ class Config:
     doc_extensions: List[str] = field(default_factory=lambda: list(DEFAULT_DOC_EXTENSIONS))
     doc_scan: DocScan = field(default_factory=DocScan)
     headless_in_list: bool = False
+    forks_in_list: bool = False
     tasks_root: str = "~/tasks"
     ticket_url: Optional[str] = None
     new_conversation_prompt: str = "@{task_md} を読んで、次の一手から進めてください。"

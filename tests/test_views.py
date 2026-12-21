@@ -13,7 +13,7 @@ from tsuzuki.resume import is_session_id, resume_command
 from tsuzuki.sources.live import LiveSession
 from tsuzuki.views import (
     CONVERSATION_TURNS, MOVED_LABEL, RELATION_LABELS, TIMELINE_LABELS, children, conversation_window, count_documents,
-    count_sessions,
+    count_sessions, fork_sources,
     doc_items, document_detail, document_kinds, documents_list, ledger_counts, list_places, list_sessions,
     orphan_headless, place_displays, place_labels, place_overview, session_detail, session_rows, turn_excerpt,
 )
@@ -462,6 +462,67 @@ class PlaceViewsTest(LedgerCase):
         self.assertEqual([(r.label, r.peer_id, r.cross_place) for r in c.relations],
                          [("参照した会話", self.A, False), ("引き継ぎ資料を読んで開始", self.B, False),
                           ("参照された会話", self.D, True)])
+
+
+class ForkFoldTest(LedgerCase):
+    """分岐を1行に畳む：同じ条件で確かな分岐先が並ぶ分岐元は、一覧に出さず、分岐先の行の下に入れる。"""
+
+    def setUp(self):
+        super().setUp()
+        self.add_place(PLACE, CWD, "dev/w")
+        A, B, C, D, F, G, H, I, L, M = (sid(n) for n in range(60, 70))
+        self.ids = dict(A=A, B=B, C=C, D=D, F=F, G=G, H=H, I=I, L=L, M=M)
+        for name, end in (("A", 10), ("B", 20), ("C", 30), ("D", 25), ("F", 11), ("G", 12), ("H", 13), ("I", 1),
+                          ("L", 14), ("M", 15)):
+            self.add_session(self.ids[name], "interactive", PLACE, t(0), t(end), custom_title=name, n_prompts=1)
+        # A → B → C は記録で確かな分岐。F → G は推定の分岐。H の分岐先 I は期間の外。L は動いている
+        for src, dst, conf in (("A", "B", "confirmed"), ("B", "C", "confirmed"), ("F", "G", "weak"),
+                               ("H", "I", "confirmed"), ("L", "M", "confirmed")):
+            self.add_relation(self.ids[src], self.ids[dst], "fork", conf)
+        self.live = {L: LiveSession(pid=1, session_id=L, cwd=CWD, status="busy")}
+        self.later = lambda: at(5) + 86400  # noqa: E731  1日の期間が t(5) から始まる（I は外）
+
+    def titles(self, rows):
+        return [r.title for r in rows]
+
+    def test_fold_forks(self):
+        kw = dict(days=1, now=self.later)
+        rows = list_sessions(self.conn, live=self.live, **kw)
+        self.assertEqual(self.titles(rows), ["C", "D", "B", "M", "L", "H", "G", "F", "A"])
+        folded = list_sessions(self.conn, live=self.live, fold_forks=True, **kw)
+        # A と B は C の下に畳む。推定の分岐（F）、分岐先が期間の外（H）、動いている分岐元（L）は畳まない
+        self.assertEqual(self.titles(folded), ["C", "D", "M", "L", "H", "G", "F"])
+        forks = fork_sources(self.conn, folded, live=self.live, **kw)
+        self.assertEqual({k: self.titles(v) for k, v in forks.items()}, {self.ids["C"]: ["B", "A"]})
+        # 数も畳んだ後の行で数える
+        self.assertEqual(count_sessions(self.conn, fold_forks=True, live=self.live, **kw), len(folded))
+        self.assertEqual(count_sessions(self.conn, **kw), len(rows))
+        # 期間を外せば H の分岐先 I も並ぶので、H も I の下に畳む
+        everything = list_sessions(self.conn, live=self.live, fold_forks=True)
+        self.assertNotIn("H", self.titles(everything))
+        forks = fork_sources(self.conn, everything, live=self.live)
+        self.assertEqual(self.titles(forks[self.ids["I"]]), ["H"])
+        self.assertEqual(count_sessions(self.conn, fold_forks=True, live=self.live), len(everything))
+
+    def test_fork_source_goes_under_the_first_row(self):
+        # 分岐元に分岐先が2つあれば、一覧で先に並ぶ行にだけ入れる
+        E = sid(70)
+        self.add_session(E, "interactive", PLACE, t(0), t(40), custom_title="E", n_prompts=1)
+        self.add_relation(self.ids["A"], E, "fork", "confirmed")
+        folded = list_sessions(self.conn, live=self.live, fold_forks=True)
+        forks = fork_sources(self.conn, folded, live=self.live)
+        self.assertEqual(self.titles(forks[E]), ["A"])
+        self.assertEqual(self.titles(forks[self.ids["C"]]), ["B"])
+
+    def test_other_place_child_does_not_fold(self):
+        # 場所で絞ると、別の場所の分岐先は並ばないので、分岐元を畳まない
+        self.add_place(OTHER, "/o", "dev/other")
+        self.conn.execute("UPDATE sessions SET place_id = ? WHERE id = ?", (OTHER, self.ids["C"]))
+        self.conn.commit()
+        folded = list_sessions(self.conn, place_id=PLACE, live=self.live, fold_forks=True)
+        self.assertIn("B", self.titles(folded))
+        self.assertNotIn("A", self.titles(folded))
+        self.assertEqual(count_sessions(self.conn, place_id=PLACE, fold_forks=True, live=self.live), len(folded))
 
 
 class DocumentViewsTest(LedgerCase):

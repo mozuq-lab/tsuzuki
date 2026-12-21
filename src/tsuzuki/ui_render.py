@@ -94,9 +94,11 @@ def _filter_row(key: str, value: object, label: str, count: Optional[str], on: b
 # 中央：一覧
 
 def frag_session_list(rows: List[SessionRow], *, selected: Optional[str], total: Optional[int] = None,
-                      place_id: Optional[int] = None, days: Optional[float] = None, headless: bool = False) -> str:
+                      place_id: Optional[int] = None, days: Optional[float] = None, headless: bool = False,
+                      forks: Optional[Dict[str, List[SessionRow]]] = None) -> str:
     """セッションの一覧。total（条件に合う数）が行の数より多ければ、上限で切ったことと絞り方を最後に1行出す。
-    place_id・days・headless は今の絞り込みで、まだ絞れる方法だけを挙げるのに使う。"""
+    place_id・days・headless は今の絞り込みで、まだ絞れる方法だけを挙げるのに使う。
+    forks は畳んだ分岐元（行の ID → 分岐元の行）。「分岐N」で行の下に開く（選んだ物が中にあれば開いておく）。"""
     if not rows:
         return '<div class="empty">セッションがありません</div>'
     ways = []
@@ -106,7 +108,17 @@ def frag_session_list(rows: List[SessionRow], *, selected: Optional[str], total:
         ways.append("場所を選ぶ")
     if headless:
         ways.append("「ヘッドレスも並べる」を外す")
-    return "".join(_session_row(r, r.id == selected) for r in rows) + _cut_note(len(rows), total, ways)
+    forks = forks or {}
+    out = []
+    for r in rows:
+        hidden = forks.get(r.id, [])
+        is_open = any(f.id == selected for f in hidden)
+        out.append(_session_row(r, r.id == selected, forks=len(hidden), forks_open=is_open))
+        if hidden:
+            out.append("<div%s%s>%s</div>" % (
+                _attrs(("class", "forks"), ("id", "forks-" + r.id)), "" if is_open else " hidden",
+                "".join(_session_row(f, f.id == selected, fork_source=True) for f in hidden)))
+    return "".join(out) + _cut_note(len(rows), total, ways)
 
 
 def _cut_note(shown: int, total: Optional[int], ways: List[str]) -> str:
@@ -119,20 +131,29 @@ def _cut_note(shown: int, total: Optional[int], ways: List[str]) -> str:
     return '<div class="listnote">%s</div>' % _e(text)
 
 
-def _session_row(r: SessionRow, on: bool) -> str:
+def _session_row(r: SessionRow, on: bool, *, forks: int = 0, forks_open: bool = False,
+                 fork_source: bool = False) -> str:
+    """一覧の1行。forks は行の下に畳んだ分岐元の数、fork_source は畳んだ分岐元の行（字下げして出す）。"""
     kids = ""
     if r.n_children:
         kids = _button("子" + _n(r.n_children), "kids", ("data-action", "children"), ("data-session", r.id))
+    folded = ""
+    if forks:
+        folded = _button("分岐" + _n(forks), "kids", ("data-action", "forks"), ("data-session", r.id),
+                         ("aria-expanded", "true" if forks_open else "false"),
+                         ("title", "この会話の分岐元（同じ条件で分岐先があるので、ここに畳んでいます）"))
     meta = _join([_place(r.place_label, r.place_display), _e(fmt_local(r.ended_at)), "入力%s回" % _n(r.n_prompts),
-                  kids, _e(_pr_numbers(r.prs))])
+                  kids, folded, _e(_pr_numbers(r.prs))])
     summary = ""
     if r.summary:
         if r.summary_is_recap or r.kind != "interactive":
             summary = '<div class="r">%s</div>' % _e(r.summary)
         else:  # 対話で要約がなければ、要約の代わりは最後の依頼
             summary = '<div class="r none">要約なし ― 最後の依頼：%s</div>' % _e(r.summary)
+    cls = "row fork-src" if fork_source else "row"
     out = '<div%s><div class="t">%s%s</div><div class="m">%s</div>%s</div>' % (
-        _attrs(("class", "row on" if on else "row"), ("data-session", r.id)), _badges(r), _e(r.title), meta, summary)
+        _attrs(("class", cls + " on" if on else cls), ("data-session", r.id)), _badges(r), _e(r.title), meta,
+        summary)
     if r.n_children:  # 子の一覧（/frag/children）を入れる所
         out += "<div%s></div>" % _attrs(("class", "children"), ("id", "children-" + r.id))
     return out

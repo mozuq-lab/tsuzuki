@@ -833,6 +833,23 @@ class ServerTest(ServerCase):
         self.assertIn("会話 1セッション ・ 資料 1件 ・ 入力履歴 1件", whole)
         self.assertNotIn("listnote", self.get("/frag/docs?q=" + q, cookie=True).body)
 
+    def test_fork_sources_fold_under_the_fork(self):
+        # 記録で確かな分岐先が並ぶ分岐元は、分岐先の行の下に畳む。「分岐元も並べる」（forks=1）なら畳まない
+        fork = sid(3)
+        self.fake.write(self.proj, fork, [user("分岐して続ける", t(30), fork, self.proj, forked_from=S1)])
+        self.reindex()
+        rows = self.get("/frag/list?days=all", cookie=True).body
+        self.assertIn('data-action="forks" data-session="%s"' % fork, rows)
+        self.assertIn('<div class="forks" id="forks-%s" hidden><div class="row fork-src" data-session="%s">'
+                      % (fork, S1), rows)
+        plain = self.get("/frag/list?days=all&forks=1", cookie=True).body
+        self.assertNotIn("fork-src", plain)
+        self.assertIn('<div class="row" data-session="%s">' % S1, plain)
+        self.cfg.forks_in_list = True
+        self.assertNotIn("fork-src", self.get("/frag/list?days=all", cookie=True).body)
+        self.assertIn("fork-src", self.get("/frag/list?days=all&forks=0", cookie=True).body)
+        self.assertIn('name="tsuzuki-forks-in-list" content="1"', self.get("/", cookie=True).body)
+
     def test_orphans_are_paged(self):
         batch = os.path.join(self.work, "batch")
         os.makedirs(batch)

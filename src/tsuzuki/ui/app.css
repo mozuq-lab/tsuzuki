@@ -360,6 +360,7 @@ body.docs #list-opts { display: none; }
 body.tasks #list-opts { display: none; }  /* ヘッドレスと期間はセッションの一覧だけのもの */
 /* 一覧の期間は一覧のときだけ、検索の期間・発言者・並び順は検索のときだけ */
 body.searching #opt-days-row { display: none; }
+body.searching #opt-forks-row { display: none; }  /* 検索の一致は分岐元を畳まない */
 body:not(.searching) .search-opt { display: none; }
 
 /* 中央：一覧 */
@@ -397,6 +398,10 @@ body:not(.searching) .search-opt { display: none; }
 .row.hist { cursor: default; }
 .row.hist:hover { background: none; }
 .children:empty { display: none; }
+.forks { border-left: 3px solid var(--border); }  /* 行の下に畳んだ分岐元 */
+.row.fork-src { padding-left: 1.6rem; background: var(--bg-primary); }
+.row.fork-src:hover { background: var(--bg-tertiary); }
+.row.fork-src.on { background: var(--selected-bg); }
 .children > .empty { padding: .3rem .9rem .3rem 1.9rem; background: var(--bg-primary); border-bottom: 1px solid var(--border); }
 .kids, .more {
   border: 0;

@@ -610,6 +610,22 @@ class UiRenderTest(SafeMarkup, Ledger):
         self.assertIn('<span class="badge headless">ヘッドレス</span>課題', html)
         self.assertEqual(frag_session_list([], selected=None), '<div class="empty">セッションがありません</div>')
 
+    def test_folded_fork_sources(self):
+        # 畳んだ分岐元は、行の「分岐N」で開く箱に、字下げした行で入れる。選んだ物が中にあれば開いておく
+        rows = [row(id=S1, title="分岐先"), row(id=S9, title="ほか")]
+        forks = {S1: [row(id=S2, title="分岐元"), row(id=S3, title="その元", n_children=2)]}
+        html = frag_session_list(rows, selected=None, forks=forks)
+        self.assertIn(SEP.join(["w", fmt_local(t(10)), "入力3回", "分岐2"]), texts(html, "m"))
+        self.assertIn('data-action="forks" data-session="%s" aria-expanded="false"' % S1, html)
+        self.assertIn('<div class="forks" id="forks-%s" hidden><div class="row fork-src" data-session="%s">' % (S1, S2),
+                      html)
+        self.assertIn('<div class="children" id="children-%s"></div></div>' % S3, html)
+        self.assertEqual(html.count("data-action=\"forks\""), 1)
+        opened = frag_session_list(rows, selected=S3, forks=forks)
+        self.assertIn('<div class="forks" id="forks-%s">' % S1, opened)
+        self.assertIn('aria-expanded="true"', opened)
+        self.assertIn('<div class="row fork-src on" data-session="%s">' % S3, opened)
+
     def test_list_notice_when_rows_were_cut(self):
         # 一覧を上限で切ったときは、最後に1行で、条件に合う数と絞り方を出す（まだ絞れるものだけを挙げる）
         rows = [row(id=sid(100 + n)) for n in range(3)]
