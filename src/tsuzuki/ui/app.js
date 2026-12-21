@@ -1432,6 +1432,21 @@ async function toggleRows(button, boxId, base) {
   refindIfOpen();
 }
 
+// タスクのカードの「前の版との違い」で版を選んだら、その版と前の版との違いに入れ替える
+function onChange(event) {
+  const target = event.target;
+  if (target instanceof HTMLSelectElement && target.classList.contains("md-version")) showVersionDiff(target);
+}
+
+async function showVersionDiff(select) {
+  const box = select.closest(".md-diff");
+  const body = box ? box.querySelector(".md-diff-body") : null;
+  if (!body || !isTaskName(select.dataset.task || "")) return;
+  const text = await fetchText("/frag/task-diff/" + encodeURIComponent(select.dataset.task) + query({ v: select.value }));
+  if (text === null || !body.isConnected) return;
+  body.innerHTML = text; // 断片はサーバーがエスケープ済み
+}
+
 // 一覧を取り直したあと、開いていた子の一覧を開き直す
 async function reopenChildren() {
   for (const parent of Array.from(expanded)) {
@@ -3034,6 +3049,7 @@ function localTime(iso) {
 const narrowWindow = window.matchMedia("(max-width: 1199.98px)");
 
 document.addEventListener("click", onClick);
+document.addEventListener("change", onChange);
 document.addEventListener("auxclick", onAuxClick);
 ui.tabs.addEventListener("click", onTabClick);
 ui.tabs.addEventListener("pointerdown", onTabPointerDown);

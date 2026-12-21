@@ -590,6 +590,16 @@ mark.find.cur { background: var(--find-current); box-shadow: 0 0 0 1px var(--fin
 .taskadd { display: flex; gap: .5rem; align-items: center; padding: .12rem 0; }
 .taskadd select { min-width: 0; max-width: 18rem; }
 .row .m .task { color: var(--accent); }
+.task-card .long { margin-left: .4rem; padding: 0 .3rem; border-radius: 4px; color: var(--warn-text); background: var(--warn-bg); font-size: .85em; font-weight: 600; }  /* 長すぎる欄 */
+.md-diff { margin: .5rem 0; }
+.md-diff > summary { cursor: pointer; color: var(--text-secondary); }
+.md-version-pick { display: block; margin: .35rem 0; color: var(--text-secondary); }
+.diff-when { margin: .25rem 0; color: var(--text-tertiary); font-size: .9em; }
+.diff-sec { margin: .35rem 0; }
+.diff-h { font-weight: 600; }
+.diff-add, .diff-del { white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mono); font-size: .9em; }
+.diff-add { color: var(--live-text); }
+.diff-del { color: var(--gone-text); text-decoration: line-through; }
 .row .m .after-handoff.many { padding: 0 .3rem; border-radius: 4px; color: var(--warn-text); background: var(--warn-bg); font-weight: 600; }  /* 引き継ぎ後の入力が多い */
 .doc[data-doc]:hover .p { color: var(--accent); text-decoration: underline; }
 .doc .p { overflow: hidden; text-overflow: ellipsis; }

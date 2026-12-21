@@ -169,6 +169,27 @@ class UiTasksTest(SafeMarkup, unittest.TestCase):
         self.assertIn('<span class="after-handoff">引き継ぎ後 9回</span>', row_html(after_handoff=9))
         self.assertIn('<span class="after-handoff many">引き継ぎ後 10回</span>', row_html(after_handoff=10))
 
+    def test_card_shows_the_difference_from_the_previous_version(self):
+        from tsuzuki.taskversions import SectionDiff, VersionItem
+        v3, v2, v1 = (VersionItem(3, "2026-11-21T09:40:00Z", 3.0, 10), VersionItem(2, "2026-11-21T08:00:00Z", 2.0, 9),
+                      VersionItem(1, "2026-11-20T08:00:00Z", 1.0, 8))
+        diff = (v3, v2, [SectionDiff("## 現在地", ["- 足した <b>"], ["- 消した"])])
+        html = frag_task_card(make_detail(versions=[v3, v2, v1], version_diff=diff), resume_default="vscode")
+        self.assertIn('<details class="md-diff"><summary>前の版との違い</summary>', html)
+        self.assertIn('<select class="md-version" data-task="2026-11-20-a">', html)
+        self.assertIn('<option value="3" selected="">', html)
+        self.assertIn('<option value="2">', html)
+        self.assertNotIn('<option value="1"', html)  # 一番古い版は、前の版がないので選べない
+        self.assertIn('<div class="diff-h">## 現在地</div><div class="diff-del">− - 消した</div>'
+                      '<div class="diff-add">＋ - 足した &lt;b&gt;</div>', html)
+        self.assertNotIn("前の版との違い", frag_task_card(make_detail(versions=[v1], version_diff=(v1, None, [])),
+                                                       resume_default="vscode"))
+
+    def test_card_marks_long_sections(self):
+        html = frag_task_card(make_detail(long_sections=[("現在地", 1200), ("決めたこと", 1500)]), resume_default="vscode")
+        self.assertIn('<span class="long">長い（1,200字）</span>', html)
+        self.assertIn('決めたこと<span class="long">長い（1,500字）</span>', html)
+
     def test_card_offers_to_write_pr_to_task_md(self):
         html = frag_task_card(make_detail(stage="PR", stage_from_pr=True), resume_default="vscode")
         self.assertRegex(html, r'<button[^>]*data-action="task-stage"[^>]*data-stage="PR"[^>]*>段階を PR にする</button>')

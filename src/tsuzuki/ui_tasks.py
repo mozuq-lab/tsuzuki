@@ -20,6 +20,7 @@ from tsuzuki.tasks import (SHARED_DIR, STAGES, TaskFile, at_reference, no_waitin
                            within)
 from tsuzuki.taskviews import (AFTER_HANDOFF_MANY, DOC_BUNDLE_LIMIT, STATUS_LABELS, WORK_FILES_LIMIT, DirStat, TaskDetail, TaskFileItem,
                               TaskRow, TaskSessionItem)
+from tsuzuki.taskversions import SectionDiff, VersionItem
 from tsuzuki.taskwrite import short_name_of
 from tsuzuki.ui_render import (Attr, _attrs, _badges, _button, _e, _filter_row, _join, _mtime, _n, _period, _size,
                                 _tilde, live_badge)
@@ -257,7 +258,7 @@ def frag_task_card(d: TaskDetail, *, resume_default: str, home: Optional[str] = 
                               ("data-size", d.md_size)),
            '<div class="dh"><div class="head"><h4>%s</h4><div class="meta">%s</div></div><div class="btns">%s</div>'
            '</div>' % (_e(row.title), meta, _card_buttons(d, resume_default, vscode_terminal)),
-           _steps(row, d.sections.get("待っていること"), d.stage_alias), _status_box(d, boxed), _fields(d), _card_prep(prep), _sessions(d.sessions), _documents(d, home),
+           _steps(row, d.sections.get("待っていること"), d.stage_alias), _status_box(d, boxed), _fields(d), _versions(d), _card_prep(prep), _sessions(d.sessions), _documents(d, home),
            _work_files(d, home)]
     out.append(_foot(d, home))
     out += ['<div class="notice">%s</div>' % _e(note) for note in notes]
@@ -341,7 +342,7 @@ def _status_box(d: TaskDetail, notes: Sequence[str]) -> str:
     if current:
         when = fmt_local(d.updated_at)
         label = "現在地（task.md ・ %s に更新）" % when if when else "現在地（task.md）"
-        out.append('<div class="lab">%s</div>%s' % (_e(label), _markdown(current)))
+        out.append('<div class="lab">%s%s</div>%s' % (_e(label), _long_mark(d, "現在地"), _markdown(current)))
     if current or following:
         out.append('<div class="lab">次の一手</div>%s' % (_markdown(following) if following
                                                           else '<div class="none">なし</div>'))
@@ -366,15 +367,52 @@ def _fields(d: TaskDetail) -> str:
     branch_pr = _join([_e(d.branch or "ブランチなし"), prs or "PR なし"])
     return "".join((
         _field("待っていること", "" if no_waiting(waiting) else _markdown(waiting.strip())),
-        _field("決めたこと", _markdown(decided) if decided else ""),
+        _field("決めたこと", _markdown(decided) if decided else "", mark=_long_mark(d, "決めたこと")),
         _field("チケット", tickets, empty="チケットなし"),
         _field("ブランチ・PR", branch_pr if d.branch or d.prs or d.pr_said else "", empty="ブランチなし ・ PR なし")))
 
 
-def _field(label: str, value_html: str, *, empty: str = "なし") -> str:
+def _field(label: str, value_html: str, *, empty: str = "なし", mark: str = "") -> str:
     if not value_html:
-        return '<div class="kv"><div class="k">%s</div><div class="v none">%s</div></div>' % (label, _e(empty))
-    return '<div class="kv"><div class="k">%s</div><div class="v">%s</div></div>' % (label, value_html)
+        return '<div class="kv"><div class="k">%s%s</div><div class="v none">%s</div></div>' % (label, mark, _e(empty))
+    return '<div class="kv"><div class="k">%s%s</div><div class="v">%s</div></div>' % (label, mark, value_html)
+
+
+def _long_mark(d: TaskDetail, name: str) -> str:
+    """欄が長すぎる（taskversions.LONG_SECTION_CHARS 字を超える）ときの印。"""
+    n = dict(d.long_sections).get(name)
+    return '<span class="long">%s</span>' % _e("長い（%s字）" % _n(n)) if n else ""
+
+
+def _versions(d: TaskDetail) -> str:
+    """畳んだ「前の版との違い」：版を選ぶ欄と、選んだ版（初めは最新）とその前の版との、見出しごとの違い。
+    版が2つ以上あるときだけ出す。"""
+    if len(d.versions) < 2 or d.version_diff is None:
+        return ""
+    options = "".join("<option%s>%s</option>" % (
+        _attrs(("value", v.id), *([("selected", "")] if i == 0 else [])),
+        _e("%s の版%s" % (fmt_local(v.saved_at) or v.saved_at, "（最新）" if i == 0 else "")))
+        for i, v in enumerate(d.versions[:-1]))  # 一番古い版は、前の版がないので選べない
+    return ('<details class="md-diff"><summary>前の版との違い</summary>'
+            '<label class="md-version-pick">版 <select%s>%s</select></label><div class="md-diff-body">%s</div>'
+            '</details>' % (_attrs(("class", "md-version"), ("data-task", d.row.name)), options,
+                            frag_task_diff(*d.version_diff)))
+
+
+def frag_task_diff(this: VersionItem, prev: Optional[VersionItem], diffs: Sequence[SectionDiff]) -> str:
+    """版（this）と前の版（prev）との、見出しごとの足した行（＋）と消した行（−）。"""
+    if prev is None:
+        return '<div class="none">前の版がありません</div>'
+    head = '<div class="diff-when">%s</div>' % _e("%s の版と、その前（%s）の版との違い" % (
+        fmt_local(this.saved_at) or this.saved_at, fmt_local(prev.saved_at) or prev.saved_at))
+    if not diffs:
+        return head + '<div class="none">空の行のほかに違いはありません</div>'
+    parts = [head]
+    for sec in diffs:
+        lines = ['<div class="diff-del">%s</div>' % _e("− " + line) for line in sec.removed]
+        lines += ['<div class="diff-add">%s</div>' % _e("＋ " + line) for line in sec.added]
+        parts.append('<div class="diff-sec"><div class="diff-h">%s</div>%s</div>' % (_e(sec.heading), "".join(lines)))
+    return "".join(parts)
 
 
 def _documents(d: TaskDetail, home: Optional[str]) -> str:

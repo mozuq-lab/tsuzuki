@@ -20,6 +20,7 @@ from tsuzuki.now import most_urgent
 from tsuzuki.sources.live import LiveSession
 from tsuzuki.tasklinks import CONFIDENCE_LABELS, RULE_LABELS
 from tsuzuki.taskpins import task_pins
+from tsuzuki.taskversions import SectionDiff, VersionItem, list_versions, long_sections, version_diff
 from tsuzuki.views import SessionRow, place_labels, session_rows
 
 STATUS_LABELS = {"active": "進行中", "waiting": "待ち", "done": "完了"}
@@ -127,6 +128,10 @@ class TaskDetail:
     work_dirs: Dict[str, DirStat] = field(default_factory=dict)  # 作業用のファイルの全部（300件で切る前。印の分は除く）の分
     pr_said: bool = False  # 結び付いた会話で、本人が PR を作ったと言った（番号は分からない）
     stage_alias: Optional[str] = None  # task.md の stage の行を PR と読み替えたときの、書かれていた値
+    versions: List[VersionItem] = field(default_factory=list)  # task.md の版（新しい順）
+    # 最新の版とその前の版との違い（版、前の版、見出しごとの違い）。版がなければ None
+    version_diff: Optional[Tuple[VersionItem, Optional[VersionItem], List[SectionDiff]]] = None
+    long_sections: List[Tuple[str, int]] = field(default_factory=list)  # 長すぎる欄（名前、字数）
 
 
 # 時刻
@@ -800,7 +805,8 @@ def task_detail(conn: sqlite3.Connection, name: str, *, live: Dict[str, LiveSess
         other_docs=other[:DOC_BUNDLE_LIMIT], sessions=_sessions_list(conn, name, live),
         repo=repo, shared_total=len(shared), other_total=len(other), work_files=_shown_work(folder.work),
         work_total=len(folder.work) + len(work_pinned), pinned=pinned, work_pinned=work_pinned, doc_dirs=_dir_stats(folder.documents),
-        work_dirs=_dir_stats(folder.work), pr_said=pr_said, stage_alias=alias)
+        work_dirs=_dir_stats(folder.work), pr_said=pr_said, stage_alias=alias, versions=list_versions(conn, name),
+        version_diff=version_diff(conn, name), long_sections=long_sections(sections))
 
 
 # tsuzuki task list（台帳を使わない）

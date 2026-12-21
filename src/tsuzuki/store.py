@@ -92,6 +92,9 @@ _ADDED_COLUMNS = [
 # すでにある物への CREATE … IF NOT EXISTS は書き込みの鍵を取らないので、更新の書き込みの途中でも待たない
 _ADDED_OBJECTS = """
 CREATE TABLE IF NOT EXISTS session_pr_said (session_id TEXT PRIMARY KEY, ts TEXT);
+CREATE TABLE IF NOT EXISTS task_md_versions (id INTEGER PRIMARY KEY, task TEXT NOT NULL, saved_at TEXT NOT NULL,
+  md_mtime REAL NOT NULL DEFAULT 0, text TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS task_md_versions_task ON task_md_versions(task, id);
 """
 # 版6に上げたときに付ける印。次の更新が、台帳の本人の入力から PR の発言（session_pr_said）を拾い直す（indexer）
 RESCAN_PR_SAID_KEY = "rescan_pr_said"

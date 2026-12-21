@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Any, BinaryIO, Callable, Dict, FrozenSet, Iterator, List, Optional, Sequence, Tuple
 from urllib.parse import parse_qs, unquote
 
-from tsuzuki import focus as focusing, now as present, taskprep, taskviews, ui_now, ui_render, ui_tasks, views, workfile
+from tsuzuki import focus as focusing, now as present, taskprep, taskversions, taskviews, ui_now, ui_render, ui_tasks, views, workfile
 from tsuzuki.config import (Config, ConfigError, normalize_tasks_root_input, normalize_ticket_url, read_config,
                             resolve_tasks_root, write_tasks_root, write_ticket_url)
 from tsuzuki.export import display_path, readme_is_current, rule_line, template_text
@@ -897,6 +897,14 @@ def _frag_task_file(app: App, conn: sqlite3.Connection, name: str, p: _Params) -
     return ui_tasks.frag_task_file(name, p.text("f"), path, content, home=app.home)
 
 
+def _frag_task_diff(app: App, conn: sqlite3.Connection, name: str, p: _Params) -> str:
+    """task.md の版 v とその前の版との違い（カードの「前の版との違い」の中身）。そのタスクの版だけ（ほかは 404）。"""
+    found = taskversions.version_diff(conn, name, p.number("v"))
+    if found is None:
+        raise _HttpError(404, NOT_FOUND)
+    return ui_tasks.frag_task_diff(*found)
+
+
 def _task_file(app: App, conn: sqlite3.Connection, task: str, rel: str) -> Optional[str]:
     """台帳のタスクのフォルダーを、カードと同じ読み方（設定 doc_scan）で読み直し、相対パス rel のファイルがあれば
     その絶対パス。タスクが台帳にないか、カードに並ばないファイルなら None。要求のパスはそのまま開かない。"""
@@ -1016,7 +1024,7 @@ _FRAGMENTS = {
     "/frag/place/": ("number", _frag_place), "/frag/doc/": ("number", _frag_doc),
     "/frag/task-filters": (None, _frag_task_filters), "/frag/tasks": (None, _frag_tasks),
     "/frag/task/": ("task", _frag_task), "/frag/new-task": (None, _frag_new_task),
-    "/frag/task-file/": ("task", _frag_task_file),
+    "/frag/task-file/": ("task", _frag_task_file), "/frag/task-diff/": ("task", _frag_task_diff),
     "/frag/task-settings/": ("task", _frag_task_settings), "/frag/now": (None, _frag_now),
 }  # type: Dict[str, Tuple[Optional[str], Callable[..., str]]]
 

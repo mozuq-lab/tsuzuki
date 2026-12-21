@@ -1232,6 +1232,22 @@ class TaskServerTest(ServerCase):
         self.assertEqual(self.get("/frag/task-file/2026-11-20-a?f=" + quote("sql/a b#?%.sql", safe="")).status,
                          403)  # 鍵がない
 
+    def test_task_md_versions_and_their_difference(self):
+        write_file(self.task_md, self.text() + "\n- 足した行 <b>\n")
+        self.reindex(tasks_root=Path(self.tasks_root))
+        card = self.frag("/frag/task/2026-11-20-a")
+        self.assertIn("前の版との違い", card)
+        self.assertIn("＋ - 足した行 &lt;b&gt;", card)
+        conn = make_ledger(self.ledger)
+        ids = [r[0] for r in conn.execute("SELECT id FROM task_md_versions WHERE task = '2026-11-20-a' ORDER BY id DESC")]
+        conn.close()
+        self.assertEqual(len(ids), 2)
+        self.assertIn("＋ - 足した行 &lt;b&gt;", self.frag("/frag/task-diff/2026-11-20-a?v=%d" % ids[0]))
+        self.assertIn("前の版がありません", self.frag("/frag/task-diff/2026-11-20-a?v=%d" % ids[1]))
+        for path in ("/frag/task-diff/2026-11-22-%s?v=%d" % (quote("ログイン"), ids[0]), "/frag/task-diff/nope?v=1"):
+            self.assertEqual(self.get(path, cookie=True).status, 404, path)  # ほかのタスクの版は出さない
+        self.assertEqual(self.get("/frag/task-diff/2026-11-20-a?v=x", cookie=True).status, 400)
+
     def test_task_file_fragment_after_the_file_is_gone(self):
         path = os.path.join(self.tasks_root, "2026-11-20-a", "check.sql")
         write_file(path, "select 1;\n")
