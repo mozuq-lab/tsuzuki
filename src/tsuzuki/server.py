@@ -946,6 +946,7 @@ def _card_prep(app: App, conn: sqlite3.Connection, task: str) -> Optional[ui_tas
         skills_dir=display_path(Path(start) / ".claude" / "skills", app.home),
         allow_file=display_path(Path(prep.allow_file), app.home), stale=prep.stale,
         readme_missing=tuple(h[3:] for h in prep.readme_missing),
+        stale_skills=tuple(display_path(Path(p), app.home) for p in prep.stale_skills),
         rule_line=rule_line(tasks_root_display=display_path(root, app.home)).rstrip("\n"))
 
 

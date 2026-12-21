@@ -68,6 +68,8 @@ def build_parser() -> argparse.ArgumentParser:
     sv.set_defaults(func=cmd_serve)
     hook = sub.add_parser("hook", help="Claude Code のフックから呼ばれる（親を記録する）")
     hook.add_argument("event", choices=["session-start"], help="フックの種類")
+    hook.add_argument("--task-context", action="store_true",
+                      help="再開・圧縮・分岐の後に、この会話のタスクを1行出す（Claude の文脈に足される）")
     hook.set_defaults(func=cmd_hook)
     dr = sub.add_parser("doctor", help="環境を点検する")
     dr.add_argument("--report", metavar="FILE", default=None, help="会話の中身を含まない診断ファイルを書く")
@@ -233,7 +235,7 @@ def cmd_hook(args: argparse.Namespace) -> int:
         ledger = ledger_dir_from(args.ledger_dir, os.environ)
         claude_dir = Path(args.claude_dir or os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude").expanduser()
         return run_session_start(text, claude_dir=claude_dir, ledger_dir=ledger, start_pid=os.getppid(),
-                                 env=os.environ)
+                                 env=os.environ, task_context=args.task_context, out=sys.stdout)
     except BaseException:
         return 0
 

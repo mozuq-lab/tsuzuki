@@ -209,6 +209,18 @@ class CheckTest(Base):
         self.write(os.path.join(self.repo, "CLAUDE.md"), "関係ない")
         self.assertIn("rule", self.missing(self.repo))
 
+    def test_skills_without_the_session_lookup_are_stale_and_kept(self):
+        for n in ("task-start", "task-handoff"):
+            self.write(os.path.join(self.repo, ".claude", "skills", n, "SKILL.md"), "session-tasks.json を引く")
+        self.assertNotIn("skills", self.stale(self.repo))
+        old = os.path.join(self.claude, "skills", "task-start", "SKILL.md")
+        self.write(old, "古いスキル")
+        c = taskprep.check(self.repo, self.root, home=self.home, claude_dir=self.claude)
+        self.assertEqual((c.stale, c.stale_skills), (("skills",), (old,)))
+        self.assertNotIn("skills", c.missing)
+        taskprep.place_skills(self.repo, tasks_root_display="~/tasks", claude_dir=self.claude)
+        self.assertEqual(self.read(old), "古いスキル".encode("utf-8"))  # 上書きしない
+
     def test_skills_in_start_parent_up_to_git_root_and_global(self):
         def put(base):
             for n in ("task-start", "task-handoff"):

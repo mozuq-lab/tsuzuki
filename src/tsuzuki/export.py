@@ -29,6 +29,7 @@ HANDOFF_HEADING = "## 引き継ぎを書くとき"  # README の目印（この�
 README_HEADINGS: Tuple[str, ...] = (WORK_FILES_HEADING, HANDOFF_HEADING)
 WORK_FILES_MARK = "作業用のファイル"  # 決まりの文の目印（この語）
 RULE_HEADING = "## タスクと資料"  # 決まりの文の見出し
+SKILLS_MARK = "session-tasks.json"  # task-start・task-handoff の目印（この会話のタスクを引く手順の語）
 
 
 def display_path(path: Path, home: str) -> str:

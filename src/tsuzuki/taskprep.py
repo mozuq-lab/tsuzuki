@@ -15,7 +15,7 @@ from typing import List, Optional, Tuple
 from tsuzuki.doctor import TASK_SKILLS, _additional_dirs_ok, _claude_md_ok
 from tsuzuki.documents import should_scan_place
 from tsuzuki.pathguard import is_inside
-from tsuzuki.export import (README_HEADINGS, RULE_HEADING, TEMPLATES, WORK_FILES_MARK, readme_missing,
+from tsuzuki.export import (README_HEADINGS, RULE_HEADING, SKILLS_MARK, TEMPLATES, WORK_FILES_MARK, readme_missing,
                             readme_section, template_text)
 from tsuzuki.privacy import os_error_text
 from tsuzuki.taskstart import git_root
@@ -40,6 +40,7 @@ class Prep:
     broad: bool = False
     stale: Tuple[str, ...] = ()
     readme_missing: Tuple[str, ...] = ()  # 古い README にない目印の見出し（export.README_HEADINGS の順）
+    stale_skills: Tuple[str, ...] = ()  # 目印（export.SKILLS_MARK）のない、古いスキルの SKILL.md のパス
 
 
 def _chain(start: str, stop: Optional[str] = None) -> List[str]:
@@ -105,14 +106,22 @@ def check(start: str, tasks_root: str, *, home: str, claude_dir: str) -> Prep:
         stale.append(RULE)
     skill_dirs = [claude / "skills"] + [Path(d) / ".claude" / "skills" for d in _chain(os.path.realpath(start),
                                                                          git_root(start))]
+    old_skills = []  # type: List[str]
     if not all(any(os.path.isfile(str(d / n / "SKILL.md")) for d in skill_dirs) for n in TASK_SKILLS):
         missing.append(SKILLS)
+    else:
+        # 置いてあるスキルのうち、この会話のタスクを引く手順のないもの（上書きはしない。消してから置き直してもらう）
+        old_skills = [str(d / n / "SKILL.md") for n in TASK_SKILLS for d in skill_dirs
+                      if os.path.isfile(str(d / n / "SKILL.md"))
+                      and SKILLS_MARK not in _text_or(str(d / n / "SKILL.md"), SKILLS_MARK)]
+        if old_skills:
+            stale.append(SKILLS)
     allow_file = allow_file_for(start)
     inside = root == Path(start) or os.path.normpath(str(root)).startswith(os.path.normpath(start).rstrip("/") + "/")
     if not inside and not any(_additional_dirs_ok(f, root, home) for f in (
             Path(allow_file), Path(start) / ".claude" / "settings.json", claude / "settings.json")):
         missing.append(ALLOW)
-    return Prep(tuple(missing), allow_file, stale=tuple(stale), readme_missing=absent)
+    return Prep(tuple(missing), allow_file, stale=tuple(stale), readme_missing=absent, stale_skills=tuple(old_skills))
 
 
 def _text_or(path: str, unreadable: str) -> str:

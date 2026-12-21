@@ -68,8 +68,10 @@ class TemplateTextTest(unittest.TestCase):
                 self.assertFalse(readme_is_current(text))
 
     def test_skills(self):
-        for name, words in (("task-start", ("tsuzuki task new", "gh issue view", "gh issue create", "@")),
-                            ("task-handoff", ("date '+%Y-%m-%dT%H:%M'", "tsuzuki task list", "現在地", "次の一手"))):
+        lookup = ("session-tasks.json", "${CLAUDE_SESSION_ID}")
+        for name, words in (("task-start", ("tsuzuki task new", "gh issue view", "gh issue create", "@") + lookup),
+                            ("task-handoff", ("date '+%Y-%m-%dT%H:%M'", "tsuzuki task list", "現在地", "次の一手")
+                             + lookup)):
             text = template_text("templates/skills/%s/SKILL.md" % name, tasks_root_display="~/tasks")
             front = text.split("---")[1]
             self.assertIn("name: %s\n" % name, front)

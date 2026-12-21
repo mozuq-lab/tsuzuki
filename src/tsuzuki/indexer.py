@@ -18,6 +18,9 @@ from tsuzuki.retention import DAY_SECONDS, apply_max_age, apply_missing, drop_fo
 from tsuzuki.sources.history import sync_history
 from tsuzuki.sources.lineage import sync_lineage
 from tsuzuki.store import REREAD_KEY, RESCAN_PR_SAID_KEY, get_meta, set_meta
+from tsuzuki.hook import SESSION_TASKS_FILENAME
+from tsuzuki.privacy import os_error_text
+from tsuzuki.sessiontasks import write_session_tasks
 from tsuzuki.taskindex import sync_tasks
 from tsuzuki.taskrename import rewrite_doc_links
 from tsuzuki.tasklinks import RELINK_KEY, link_tasks
@@ -103,6 +106,10 @@ def update(conn: sqlite3.Connection, cfg: Config, *, claude_dir: Path, ledger_di
         relations = infer_relations(conn)
         if sync is not None:
             _relink_tasks(conn, cfg, tasks, changed=sync.changed or bool(results) or renamed > 0)
+        try:
+            write_session_tasks(conn, ledger_dir)
+        except OSError as e:
+            errors.append("%s を書けませんでした: %s" % (ledger_dir / SESSION_TASKS_FILENAME, os_error_text(e)))
         warning = _check_format(conn, results)
         # 更新の途中で forget・purge が終わっていれば、この回が作り直したそのセッションの行を消す
         drop_forgotten(conn)

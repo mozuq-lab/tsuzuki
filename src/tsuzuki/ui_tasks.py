@@ -79,6 +79,7 @@ class CardPrep:
     stale: Tuple[str, ...] = ()
     rule_line: str = ""
     readme_missing: Tuple[str, ...] = ()  # 古い README にない節の名前（「## 」を除く）
+    stale_skills: Tuple[str, ...] = ()  # 古いスキルの SKILL.md（表示用のパス）
 
 
 def _card_prep(prep: Optional[CardPrep]) -> str:
@@ -105,6 +106,9 @@ def _card_prep(prep: Optional[CardPrep]) -> str:
         CARD_RULE: ("CLAUDE.local.md の決まり", "%s に、作業用のファイルの1行を足します" % prep.rule_file,
                     _button("足す", "btn", ("data-action", "task-prep"), ("data-item", "rule"))
                     + _button("1行をコピー", "btn", ("data-action", "copy"), ("data-copy", prep.rule_line))),
+        CARD_SKILLS: ("スキル", "%s に、この会話のタスクを引く手順がありません。上書きはしないので、消してから「置く」を"
+                                "押すと、%s に今のスキルを置きます" % ("・".join(prep.stale_skills), prep.skills_dir),
+                      _button("置く", "btn", ("data-action", "task-prep"), ("data-item", "skills"))),
     }
     shown = [key for key in CARD_PREP_ORDER if key in prep.missing or key in prep.stale]
     if not shown:

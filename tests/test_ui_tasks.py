@@ -330,6 +330,17 @@ class UiTasksTest(SafeMarkup, unittest.TestCase):
                          '<button class="btn" data-action="copy" data-copy="- 作業用のファイルの1行">1行をコピー</button>')
         self.assertNotIn('class="prep"', self.card_prep([], stale=()))
 
+    def test_card_prep_marks_old_skills_and_says_they_are_not_overwritten(self):
+        html = self.card_prep([], stale=("readme", "skills"), readme_missing=("引き継ぎを書くとき",),
+                              stale_skills=("~/.claude/skills/task-start/SKILL.md",))
+        self.assertEqual(re.findall(r'<div class="prep-name">([^<]*)</div>', html),
+                         ["△ 決まりのファイル（古い）", "△ スキル（古い）"])
+        self.assertEqual(re.findall(r'<div class="prep-what">([^<]*)</div>', html), [
+            "~/tasks/README.md に「引き継ぎを書くとき」の節がありません。末尾に足します",
+            "~/.claude/skills/task-start/SKILL.md に、この会話のタスクを引く手順がありません。上書きはしないので、"
+            "消してから「置く」を押すと、~/dev/app/.claude/skills に今のスキルを置きます"])
+        self.assertIn('data-action="task-prep" data-item="skills">置く</button>', html)
+
     def test_card_prep_shows_only_what_is_missing_and_nothing_when_complete(self):
         html = self.card_prep(["allow"])
         self.assertIn("<summary>Claude で使う準備：あと 1つ</summary>", html)

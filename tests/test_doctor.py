@@ -238,6 +238,11 @@ class ChecksTest(DoctorTestBase):
         recent = {"ts": "2027-01-13T00:00:00.000Z", "session_id": sid(1)}  # NOW は 2027-01-15 08:00 UTC
         lineage.write_text(json.dumps(recent) + "\n")
         c = self.status()["フック"]
+        self.assertEqual((c.status, c.detail), ("ok", "設定済み・最近の記録あり（--task-context を付けると、再開・圧縮・"
+                                                    "分岐の後に、この会話のタスクを Claude に知らせます）"))
+        write_json(self.fake.dir, "settings.json",
+                   hook_settings("\"$HOME/.local/bin/tsuzuki\" hook session-start --task-context"))
+        c = self.status()["フック"]
         self.assertEqual((c.status, c.detail), ("ok", "設定済み・最近の記録あり"))
         old = {"ts": "2027-01-01T00:00:00.000Z", "session_id": sid(1)}
         lineage.write_text(json.dumps(recent) + "\n" + json.dumps(old) + "\n")  # 最後の行で決まる
@@ -357,7 +362,7 @@ class TaskChecksTest(DoctorTestBase):
                    {"permissions": {"additionalDirectories": dirs if dirs is not None else [str(self.tasks)]}})
         for name in ("task-start", "task-handoff"):
             (self.claude / "skills" / name).mkdir(parents=True, exist_ok=True)
-            (self.claude / "skills" / name / "SKILL.md").write_text("x", encoding="utf-8")
+            (self.claude / "skills" / name / "SKILL.md").write_text("session-tasks.json", encoding="utf-8")
         (self.claude / "CLAUDE.md").write_text(claude_md, encoding="utf-8")
 
     def checks(self):
@@ -436,7 +441,8 @@ class TaskChecksTest(DoctorTestBase):
         report = build_report(None, claude_dir=self.claude, sample=0,
                               tasks=task_report(self.cfg, claude_dir=self.claude, home=self.home))
         self.assertEqual(set(report["tasks"]), {"root_exists", "root_writable", "readme", "additional_dirs",
-                                                "skills", "claude_md", "readme_current", "claude_md_current"})
+                                                "skills", "skills_current", "claude_md", "readme_current",
+                                                "claude_md_current"})
         flat = json.dumps(report["tasks"])
         self.assertNotIn("README", flat)
         self.assertNotIn(str(self.root), flat)
@@ -446,5 +452,17 @@ class TaskChecksTest(DoctorTestBase):
         self.install()
         r = task_report(self.cfg, claude_dir=self.claude, home=self.home)
         self.assertEqual(r, {"root_exists": True, "root_writable": True, "readme": True, "additional_dirs": True,
-                             "skills": {"task-start": True, "task-handoff": True}, "claude_md": True,
+                             "skills": {"task-start": True, "task-handoff": True},
+                             "skills_current": {"task-start": True, "task-handoff": True}, "claude_md": True,
                              "readme_current": True, "claude_md_current": True})
+
+    def test_stale_skills_are_called_old_but_not_overwritten(self):
+        self.install()
+        path = self.claude / "skills" / "task-handoff" / "SKILL.md"
+        path.write_text("古いスキル", encoding="utf-8")
+        self.assertEqual(self.checks()["スキル（task-start・task-handoff）"], "ok")
+        detail = self.details()["スキル（task-start・task-handoff）"]
+        self.assertTrue(detail.startswith("（古い）"), detail)
+        self.assertIn("task-handoff", detail)
+        self.assertNotIn("task-start", detail.split("に、")[0].split("skills の ")[1])
+        self.assertEqual(path.read_text(encoding="utf-8"), "古いスキル")
