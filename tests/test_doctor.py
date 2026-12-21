@@ -350,7 +350,7 @@ class TaskChecksTest(DoctorTestBase):
         self.claude.mkdir(exist_ok=True)
 
     def install(self, *, claude_md="~/tasks/README.md を読む\n- 作業用のファイルはタスクのフォルダーに置く\n", dirs=None,
-                readme="# 決まり\n\n## 作業用のファイル\n"):
+                readme="# 決まり\n\n## 作業用のファイル\n\n## 引き継ぎを書くとき\n"):
         self.tasks.mkdir(exist_ok=True)
         (self.tasks / "README.md").write_text(readme, encoding="utf-8")
         write_json(self.claude, "settings.json",
@@ -391,7 +391,11 @@ class TaskChecksTest(DoctorTestBase):
         self.install(readme="x")
         self.assertEqual(self.checks()["タスクの決まり（README.md）"], "warn")
         self.assertEqual(self.details()["タスクの決まり（README.md）"],
-                         "作業用のファイルの節がありません（タスクのカードの「Claude で使う準備」から足せます）")
+                         "古い：「作業用のファイル」・「引き継ぎを書くとき」の節がありません"
+                         "（タスクのカードの「Claude で使う準備」から足せます）")
+        self.install(readme="## 作業用のファイル\n")
+        self.assertEqual(self.details()["タスクの決まり（README.md）"],
+                         "古い：「引き継ぎを書くとき」の節がありません（タスクのカードの「Claude で使う準備」から足せます）")
 
     def test_stale_claude_md_stays_ok_and_shows_the_line(self):
         self.install(claude_md="~/tasks/README.md を読む\n")

@@ -18,7 +18,7 @@ from tsuzuki.render import fmt_local, render_markdown, render_plain, render_pre
 from tsuzuki.retention import iso_utc
 from tsuzuki.tasks import (SHARED_DIR, STAGES, TaskFile, at_reference, no_waiting, stage_label, ticket_numbers,
                            within)
-from tsuzuki.taskviews import (DOC_BUNDLE_LIMIT, STATUS_LABELS, WORK_FILES_LIMIT, DirStat, TaskDetail, TaskFileItem,
+from tsuzuki.taskviews import (AFTER_HANDOFF_MANY, DOC_BUNDLE_LIMIT, STATUS_LABELS, WORK_FILES_LIMIT, DirStat, TaskDetail, TaskFileItem,
                               TaskRow, TaskSessionItem)
 from tsuzuki.taskwrite import short_name_of
 from tsuzuki.ui_render import (Attr, _attrs, _badges, _button, _e, _filter_row, _join, _mtime, _n, _period, _size,
@@ -77,6 +77,7 @@ class CardPrep:
     note: str = ""
     stale: Tuple[str, ...] = ()
     rule_line: str = ""
+    readme_missing: Tuple[str, ...] = ()  # 古い README にない節の名前（「## 」を除く）
 
 
 def _card_prep(prep: Optional[CardPrep]) -> str:
@@ -97,7 +98,8 @@ def _card_prep(prep: Optional[CardPrep]) -> str:
                      _button("足す", "btn", ("data-action", "task-prep"), ("data-item", "allow"))),
     }
     stale = {
-        CARD_README: ("決まりのファイル", "%s に「作業用のファイル」の節がありません。末尾に足します" % prep.readme,
+        CARD_README: ("決まりのファイル", "%s に%sの節がありません。末尾に足します" % (
+                          prep.readme, "・".join("「%s」" % h for h in prep.readme_missing or ("作業用のファイル",))),
                       _button("足す", "btn", ("data-action", "tasks-readme"), ("data-mode", "section"))),
         CARD_RULE: ("CLAUDE.local.md の決まり", "%s に、作業用のファイルの1行を足します" % prep.rule_file,
                     _button("足す", "btn", ("data-action", "task-prep"), ("data-item", "rule"))
@@ -194,12 +196,21 @@ def _task_row(r: TaskRow, on: bool) -> str:
     else:
         ticket = '<span class="chip tk none">チケットなし</span>'
     meta = _join([_e(r.place_label), _e(fmt_local(r.last_at)), "会話 %s" % _n(r.n_sessions) if r.n_sessions else "",
-                  _e("PR " + " ".join("#%s" % n for n in r.pr_numbers)) if r.pr_numbers else ""])
+                  _e("PR " + " ".join("#%s" % n for n in r.pr_numbers)) if r.pr_numbers else "",
+                  _after_handoff(r.after_handoff)])
     if r.live:
         meta += live_badge(r.live_label)
     return '<div%s><div class="t">%s%s%s</div><div class="m">%s</div>%s</div>' % (
         _attrs(("class", "row on" if on else "row"), ("data-task", r.name)), _e(r.title), ticket, _stage_chip(r),
         meta, _line2(r))
+
+
+def _after_handoff(n: int) -> str:
+    """引き継ぎ（task.md の updated）の後の本人の入力の数。多ければ（AFTER_HANDOFF_MANY 回から）目立たせる。"""
+    if not n:
+        return ""
+    cls = "after-handoff many" if n >= AFTER_HANDOFF_MANY else "after-handoff"
+    return '<span class="%s">引き継ぎ後 %s回</span>' % (cls, _n(n))
 
 
 def _ticket_short(ticket: str) -> str:

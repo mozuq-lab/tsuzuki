@@ -590,6 +590,7 @@ mark.find.cur { background: var(--find-current); box-shadow: 0 0 0 1px var(--fin
 .taskadd { display: flex; gap: .5rem; align-items: center; padding: .12rem 0; }
 .taskadd select { min-width: 0; max-width: 18rem; }
 .row .m .task { color: var(--accent); }
+.row .m .after-handoff.many { padding: 0 .3rem; border-radius: 4px; color: var(--warn-text); background: var(--warn-bg); font-weight: 600; }  /* 引き継ぎ後の入力が多い */
 .doc[data-doc]:hover .p { color: var(--accent); text-decoration: underline; }
 .doc .p { overflow: hidden; text-overflow: ellipsis; }
 .doc .w { flex-shrink: 0; margin-left: auto; font-size: calc(11px * var(--text-scale)); color: var(--text-secondary); }

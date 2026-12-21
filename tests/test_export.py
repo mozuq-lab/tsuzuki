@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 from tsuzuki import cli
-from tsuzuki.export import (TEMPLATES, display_path, export_templates, readme_is_current, readme_section, rule_line,
+from tsuzuki.export import (TEMPLATES, display_path, export_templates, readme_is_current, readme_missing, readme_section, rule_line,
                             template_text)
 
 RULE_LINE = ("- コミットしない作業用のファイル（テスト用の SQL、確かめ用のスクリプト、データ、実行結果）は、一時領域ではなく、"
@@ -29,6 +29,13 @@ README_SECTION = (
     "- 増えたらフォルダーを分けてよい（例：`sql/`・`out/`）。`.` で始まる名前と `build` はカードに並ばないので使わない\n"
     "- 名前の先頭に資料の種類の語（`research-` など）を付けない\n"
     "- その場かぎりの中間の出力と、タスクが分からない会話のファイルは、これまでどおりでよい\n")
+HANDOFF_SECTION = (
+    "## 引き継ぎを書くとき\n\n"
+    "- 次のときは、task.md の引き継ぎ（`現在地`・`次の一手`・`待っていること` など）を書き直す\n"
+    "  - 本人に頼まれたとき（「引き継ぎを書いて」「今日はここまで」など）\n"
+    "  - 本人が、ブランチを切った・コミットした・PR を作った・今日はここまで、と知らせたとき\n"
+    "- 書き方は「引き継ぎは task.md に書く」のとおり\n"
+    "- 書いたら「task.md の引き継ぎを書き直しました」のように1行で知らせる\n")
 EXPORTED = ["tasks/README.md", "CLAUDE.md-snippet.md", "skills/task-start/SKILL.md", "skills/task-handoff/SKILL.md"]
 
 
@@ -40,9 +47,12 @@ class TemplateTextTest(unittest.TestCase):
 
     def test_readme_limits_and_contents(self):
         text = template_text("templates/tasks-README.md", tasks_root_display="~/tasks")
-        self.assertLessEqual(len(text), 2500)  # pr の行の決まりを足して、約2,470字
-        self.assertTrue(text.endswith("\n\n" + README_SECTION))
-        self.assertEqual(readme_section(tasks_root_display="~/tasks"), README_SECTION)
+        self.assertLessEqual(len(text), 2800)  # 引き継ぎを書くときの節を足して、約2,690字
+        self.assertTrue(text.endswith("\n\n" + README_SECTION + "\n" + HANDOFF_SECTION))
+        self.assertEqual(readme_section(tasks_root_display="~/tasks"), README_SECTION + "\n" + HANDOFF_SECTION)
+        self.assertEqual(readme_section(tasks_root_display="~/tasks", headings=("## 作業用のファイル",)), README_SECTION)
+        self.assertEqual(readme_section(tasks_root_display="~/tasks", headings=("## 引き継ぎを書くとき",)),
+                         HANDOFF_SECTION)
         for word in ("YYYY-MM-DD-", "shared/", "task.md", "research-", "design-", "plan-", "review-", "notes-",
                      "目的", "現在地", "次の一手", "待っていること", "決めたこと", "資料",
                      "チケット", "調査", "調整", "実装", "PR", "修正", "完了"):
@@ -50,8 +60,10 @@ class TemplateTextTest(unittest.TestCase):
 
     def test_readme_is_current(self):
         self.assertTrue(readme_is_current(template_text("templates/tasks-README.md", tasks_root_display="~/tasks")))
-        self.assertTrue(readme_is_current("前\n## 作業用のファイル  \r\n"))
-        for text in ("", "# 決まり\n", "### 作業用のファイル\n", "作業用のファイルは置く\n", "## 作業用のファイルの話\n"):
+        self.assertTrue(readme_is_current("前\n## 作業用のファイル  \r\n## 引き継ぎを書くとき\n"))
+        self.assertEqual(readme_missing("前\n## 作業用のファイル\n"), ("## 引き継ぎを書くとき",))
+        for text in ("", "# 決まり\n", "### 作業用のファイル\n", "作業用のファイルは置く\n", "## 作業用のファイルの話\n",
+                     "## 作業用のファイル\n"):
             with self.subTest(text=text):
                 self.assertFalse(readme_is_current(text))
 

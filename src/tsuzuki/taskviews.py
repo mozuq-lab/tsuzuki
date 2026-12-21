@@ -29,6 +29,7 @@ DOC_BUNDLE_LIMIT = 50  # カードの共通の資料とほかの場所の資料�
 EXCERPT_CHARS = 80
 # task.md の updated は分までなので、書いた分の終わり（＋60秒）までを「書く前」とみなす（引き継ぎの依頼を「その後」にしない）
 UPDATED_PRECISION = 60.0
+AFTER_HANDOFF_MANY = 10  # 「引き継ぎ後 N回」を目立たせる回数
 NO_PLACE = "場所なし"
 _TRUSTED = ("confirmed", "strong")
 _KIND_ORDER = ("research", "design", "plan", "response", "notes")
@@ -58,6 +59,7 @@ class TaskRow:
     line2_label: str
     line2: str
     live_label: str = ""  # 結び付いた会話のうち、一番急ぐものの印（now.most_urgent）。動いていなければ空
+    after_handoff: int = 0  # 引き継ぎ（task.md の updated）の後の、結び付いた会話の本人の入力の数
 
 
 @dataclass
@@ -290,7 +292,8 @@ def _first_line(text: Optional[str], *, strip_bullet: bool) -> str:
 
 
 def _task_row(r: sqlite3.Row, sessions: List[sqlite3.Row], prs: List[str], place: Optional[Tuple[int, str]],
-              labels: Dict[int, str], live: Dict[str, LiveSession], said: bool = False) -> TaskRow:
+              labels: Dict[int, str], live: Dict[str, LiveSession], said: bool = False,
+              after_handoff: int = 0) -> TaskRow:
     """prs は記録の PR の URL と task.md の PR、said は本人の入力で PR を作ったと言った会話があるか。どれかが
     あれば PR がある（段階が PR より手前なら、PR と出す）。"""
     stage = r["stage"]
@@ -317,7 +320,26 @@ def _task_row(r: sqlite3.Row, sessions: List[sqlite3.Row], prs: List[str], place
         place_label=labels.get(place[0], NO_PLACE) if place else NO_PLACE, last_at=_iso(last) if last else None,
         n_sessions=sum(1 for s in sessions if s["kind"] == "interactive"),
         live=any(s["id"] in live for s in sessions), pr_numbers=_pr_numbers(prs), line2_label=label, line2=line2,
-        live_label=most_urgent(live.get(s["id"]) for s in sessions))
+        live_label=most_urgent(live.get(s["id"]) for s in sessions), after_handoff=after_handoff)
+
+
+def _handoff_reference(r: sqlite3.Row) -> Optional[float]:
+    """引き継ぎを書いた時刻：task.md の updated の分の終わり（＋60秒）。updated がなければ task.md の更新時刻。"""
+    updated = _local_epoch(r["updated"])
+    return updated + UPDATED_PRECISION if updated is not None else (r["md_mtime"] or None)
+
+
+def _prompts_after_handoff(conn: sqlite3.Connection, r: sqlite3.Row, sessions: Sequence[sqlite3.Row]) -> int:
+    """確定・推定（強）で結び付いた会話の本人の入力のうち、引き継ぎを書いた時刻より後のものの数。"""
+    reference = _handoff_reference(r)
+    if reference is None or not sessions:
+        return 0
+    after, ids, n = _iso(reference), [s["id"] for s in sessions], 0  # 台帳の時刻（…:SS.sssZ）と文字で比べる
+    for i in range(0, len(ids), 500):
+        chunk = ids[i:i + 500]
+        n += conn.execute("SELECT COUNT(*) FROM messages WHERE role = 'user' AND ts > ? AND session_id IN (%s)"
+                          % ",".join("?" * len(chunk)), [after] + chunk).fetchone()[0]
+    return n
 
 
 def _places_by_path(conn: sqlite3.Connection, paths: Sequence[str]) -> Dict[str, Tuple[int, str]]:
@@ -343,7 +365,8 @@ def _task_rows(conn: sqlite3.Connection, live: Dict[str, LiveSession],
     rows = [_task_row(r, linked.get(r["name"], []),
                       [u for s in linked.get(r["name"], []) for u in prs.get(s["id"], [])] + _md_prs(r),
                       places.get(repos[r["name"]] or ""), labels, live,
-                      said=any(s["id"] in said for s in linked.get(r["name"], []))) for r in tasks]
+                      said=any(s["id"] in said for s in linked.get(r["name"], [])),
+                      after_handoff=_prompts_after_handoff(conn, r, linked.get(r["name"], []))) for r in tasks]
     rows.sort(key=lambda r: (r.last_at or "", r.name), reverse=True)
     return rows
 
@@ -743,7 +766,7 @@ def task_detail(conn: sqlite3.Connection, name: str, *, live: Dict[str, LiveSess
 
     updated = _local_epoch(r["updated"])
     after = _after(conn, interactive[0] if interactive else None, no_here=not sections.get("現在地", "").strip(),
-                   reference=updated + UPDATED_PRECISION if updated is not None else (r["md_mtime"] or None))
+                   reference=_handoff_reference(r))
 
     warnings = []
     if not r["frontmatter_ok"]:

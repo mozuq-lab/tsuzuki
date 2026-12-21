@@ -57,6 +57,18 @@ class StaleTest(Base):
         self.assertNotIn("readme", c.missing)
         self.assertEqual(c.stale, ("readme",))
         self.write(os.path.join(self.root, "README.md"), "# 決まり\n\n## 作業用のファイル\n")
+        self.assertEqual(self.stale(self.repo), ("readme",))  # 引き継ぎを書くときの節もいる
+        c = taskprep.check(self.repo, self.root, home=self.home, claude_dir=self.claude)
+        self.assertEqual(c.readme_missing, ("## 引き継ぎを書くとき",))
+        self.write(os.path.join(self.root, "README.md"), "# 決まり\n\n## 作業用のファイル\n\n## 引き継ぎを書くとき\n")
+        self.assertEqual(self.stale(self.repo), ())
+
+    def test_only_the_missing_sections_are_appended(self):
+        readme = os.path.join(self.root, "README.md")
+        self.write(readme, "# 決まり\n\n## 作業用のファイル\n- 自分の文\n")
+        taskprep.append_readme_section(self.root, "~/tasks", claude_dir=self.claude)
+        self.assertEqual(self.read(readme).decode("utf-8"), "# 決まり\n\n## 作業用のファイル\n- 自分の文\n\n" + readme_section(
+            tasks_root_display="~/tasks", headings=("## 引き継ぎを書くとき",)))
         self.assertEqual(self.stale(self.repo), ())
 
     def test_an_unreadable_readme_is_not_called_stale(self):
@@ -123,7 +135,7 @@ class StaleTest(Base):
             with self.subTest(old=old):
                 self.write(readme, old, binary=True)
                 os.chmod(readme, 0o600)
-                self.assertEqual(taskprep.append_readme_section(self.root, self.section(), claude_dir=self.claude),
+                self.assertEqual(taskprep.append_readme_section(self.root, "~/tasks", claude_dir=self.claude),
                                  readme)
                 data = self.read(readme)
                 nl = b"\r\n" if b"\r\n" in old else b"\n"
@@ -131,24 +143,24 @@ class StaleTest(Base):
                 self.assertEqual(stat.S_IMODE(os.stat(readme).st_mode), 0o600)
                 self.assertEqual(self.stale(self.repo), ())
                 with self.assertRaises(TaskPrepError):
-                    taskprep.append_readme_section(self.root, self.section(), claude_dir=self.claude)
+                    taskprep.append_readme_section(self.root, "~/tasks", claude_dir=self.claude)
                 self.assertEqual(self.read(readme), data)
 
     def test_readme_section_refuses_a_missing_file_a_link_and_the_claude_dir(self):
         readme = os.path.join(self.root, "README.md")
         with self.assertRaises(TaskPrepError) as e:
-            taskprep.append_readme_section(self.root, self.section(), claude_dir=self.claude)
+            taskprep.append_readme_section(self.root, "~/tasks", claude_dir=self.claude)
         self.assertEqual(str(e.exception), "README.md がありません: %s" % readme)
         target = os.path.join(self.top, "real-readme.md")
         self.write(target, "x")
         os.symlink(target, readme)
         with self.assertRaises(TaskPrepError):
-            taskprep.append_readme_section(self.root, self.section(), claude_dir=self.claude)
+            taskprep.append_readme_section(self.root, "~/tasks", claude_dir=self.claude)
         self.assertEqual(self.read(target), b"x")
         inside = os.path.join(self.claude, "tasks")
         self.write(os.path.join(inside, "README.md"), "x")
         with self.assertRaises(TaskPrepError):
-            taskprep.append_readme_section(inside, self.section(), claude_dir=self.claude)
+            taskprep.append_readme_section(inside, "~/tasks", claude_dir=self.claude)
         self.assertEqual(self.read(os.path.join(inside, "README.md")), b"x")
 
 

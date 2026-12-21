@@ -162,6 +162,13 @@ class UiTasksTest(SafeMarkup, unittest.TestCase):
         self.assertIn("推定（弱）", html)  # make_detail に推定（弱）のセッションを1つ入れておく
         self.assertNotIn(" style=", html)
 
+    def test_list_row_counts_prompts_after_the_handoff(self):
+        def row_html(**kw):
+            return frag_task_list([make_row(**kw)], selected=None, status="open")
+        self.assertNotIn("引き継ぎ後", row_html())
+        self.assertIn('<span class="after-handoff">引き継ぎ後 9回</span>', row_html(after_handoff=9))
+        self.assertIn('<span class="after-handoff many">引き継ぎ後 10回</span>', row_html(after_handoff=10))
+
     def test_card_offers_to_write_pr_to_task_md(self):
         html = frag_task_card(make_detail(stage="PR", stage_from_pr=True), resume_default="vscode")
         self.assertRegex(html, r'<button[^>]*data-action="task-stage"[^>]*data-stage="PR"[^>]*>段階を PR にする</button>')

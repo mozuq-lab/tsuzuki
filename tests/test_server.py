@@ -1278,7 +1278,7 @@ class TaskServerTest(ServerCase):
         self.assertIn('data-action="tasks-readme" data-mode="section"', card)
         r = self.action("/api/tasks-readme", {"mode": "section"}).json()
         self.assertEqual((r["ok"], r["message"]),
-                         (True, "タスクの決まり（README.md）に、作業用のファイルの節を足しました: %s/README.md" % shown))
+                         (True, "タスクの決まり（README.md）に、足りない節を足しました: %s/README.md" % shown))
         self.assertEqual(self.text(readme), "# 古い決まり\n\n" + readme_section(tasks_root_display=shown))
         # 2つ目の窓から押しても書かず、成功として返す（画面がカードを読み直し、「古い」が消える）
         again = self.action("/api/tasks-readme", {"mode": "section"}).json()

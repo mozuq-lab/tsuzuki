@@ -15,8 +15,8 @@ from typing import List, Optional, Tuple
 from tsuzuki.doctor import TASK_SKILLS, _additional_dirs_ok, _claude_md_ok
 from tsuzuki.documents import should_scan_place
 from tsuzuki.pathguard import is_inside
-from tsuzuki.export import (RULE_HEADING, TEMPLATES, WORK_FILES_HEADING, WORK_FILES_MARK, readme_is_current,
-                            template_text)
+from tsuzuki.export import (README_HEADINGS, RULE_HEADING, TEMPLATES, WORK_FILES_MARK, readme_missing,
+                            readme_section, template_text)
 from tsuzuki.privacy import os_error_text
 from tsuzuki.taskstart import git_root
 
@@ -39,6 +39,7 @@ class Prep:
     allow_file: str
     broad: bool = False
     stale: Tuple[str, ...] = ()
+    readme_missing: Tuple[str, ...] = ()  # 古い README にない目印の見出し（export.README_HEADINGS の順）
 
 
 def _chain(start: str, stop: Optional[str] = None) -> List[str]:
@@ -88,10 +89,13 @@ def check(start: str, tasks_root: str, *, home: str, claude_dir: str) -> Prep:
     claude = Path(claude_dir)
     missing, stale = [], []
     readme = str(root / "README.md")
+    absent: Tuple[str, ...] = ()
     if not os.path.isfile(readme):  # os.path は読めない場所でも False を返す（Path.is_file は上げる）
         missing.append(README)
-    elif not readme_is_current(_text_or(readme, WORK_FILES_HEADING)):
-        stale.append(README)
+    else:
+        absent = readme_missing(_text_or(readme, "\n".join(README_HEADINGS)))
+        if absent:
+            stale.append(README)
     rule_files = [claude / "CLAUDE.md"]
     for d in _all_parents(start):
         rule_files += [Path(d) / "CLAUDE.md", Path(d) / RULE_FILE, Path(d) / ".claude" / "CLAUDE.md"]
@@ -108,7 +112,7 @@ def check(start: str, tasks_root: str, *, home: str, claude_dir: str) -> Prep:
     if not inside and not any(_additional_dirs_ok(f, root, home) for f in (
             Path(allow_file), Path(start) / ".claude" / "settings.json", claude / "settings.json")):
         missing.append(ALLOW)
-    return Prep(tuple(missing), allow_file, stale=tuple(stale))
+    return Prep(tuple(missing), allow_file, stale=tuple(stale), readme_missing=absent)
 
 
 def _text_or(path: str, unreadable: str) -> str:
@@ -251,9 +255,10 @@ def add_rule_line(start: str, line: str, *, claude_dir: Optional[str] = None) ->
     return path
 
 
-def append_readme_section(tasks_root: str, section: str, *, claude_dir: Optional[str] = None) -> str:
-    """置き場所の README.md の末尾に、雛形の作業用のファイルの節（section）を足す。前からある文は変えない。
-    README.md がないとき、もう節があるとき、リンクや Claude Code の設定ディレクトリの中のときは書かずに断る。"""
+def append_readme_section(tasks_root: str, tasks_root_display: str, *, claude_dir: Optional[str] = None) -> str:
+    """置き場所の README.md の末尾に、雛形の節のうち README にないもの（export.readme_missing）を足す。前からある
+    文は変えない。README.md がないとき、もう全部の節があるとき、リンクや Claude Code の設定ディレクトリの中の
+    ときは書かずに断る。"""
     path = os.path.join(os.path.abspath(tasks_root), "README.md")
     _refuse(tasks_root, claude_dir)
     _refuse(path, claude_dir)
@@ -261,9 +266,10 @@ def append_readme_section(tasks_root: str, section: str, *, claude_dir: Optional
         raise TaskPrepError("README.md がありません: %s" % path)
 
     def build(old: bytes) -> bytes:
-        if readme_is_current(old.decode("utf-8", errors="replace")):
-            raise TaskPrepError("README.md にはもう作業用のファイルの節があります")
-        return _with_rule(old, section)
+        missing = readme_missing(old.decode("utf-8", errors="replace"))
+        if not missing:
+            raise TaskPrepError("README.md にはもう足す節がありません")
+        return _with_rule(old, readme_section(tasks_root_display=tasks_root_display, headings=missing))
 
     _replace_existing(path, build)
     return path

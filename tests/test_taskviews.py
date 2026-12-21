@@ -154,6 +154,31 @@ class TaskViewsTest(unittest.TestCase):
             self.conn.execute("UPDATE tasks SET prs = ? WHERE name = 'a'", (json.dumps(["#12", "#3"]),))
         self.assertEqual(self.detail("a").prs, ["https://github.com/o/r/pull/3", "https://github.com/o/r/pull/12"])
 
+    def test_prompts_after_the_handoff_are_counted(self):
+        # updated（地方時の分）＋60秒より後の、確定・推定（強）の会話の本人の入力だけを数える
+        self.add_task("a", updated="2026-11-21T10:00")  # 01:00Z（Asia/Tokyo）
+        self.link("a", "s1", "wrote", "confirmed")
+        self.link("a", "s2", "read_task_md", "strong")
+        self.link("a", "s3", "ticket", "weak")
+        self.add_prompt("s1", "2026-11-21T01:00:30.000Z")  # 書いた分の中
+        self.add_prompt("s1", "2026-11-21T01:01:00.000Z")  # ちょうど＋60秒（後ではない）
+        self.add_prompt("s1", "2026-11-21T01:01:01.000Z")
+        self.add_prompt("s2", "2026-11-21T02:00:00.000Z")
+        self.add_prompt("s3", "2026-11-21T03:00:00.000Z")
+        with self.conn:
+            self.conn.execute("INSERT INTO messages(session_id, seq, turn, ts, role, text) "
+                              "VALUES ('s2', 9, 9, '2026-11-21T02:00:01.000Z', 'assistant', '応答')")
+        self.assertEqual(list_tasks(self.conn, live={})[0].after_handoff, 2)
+
+    def test_prompts_after_the_handoff_without_updated_use_the_file_time(self):
+        self.add_task("a")
+        with self.conn:
+            self.conn.execute("UPDATE tasks SET md_mtime = ? WHERE name = 'a'", (1795000000.0,))  # 2026-11-18T11:06:40Z
+        self.link("a", "s1", "wrote", "confirmed")
+        self.add_prompt("s1", "2026-11-18T11:06:00.000Z")
+        self.add_prompt("s1", "2026-11-18T11:08:00.000Z")
+        self.assertEqual(list_tasks(self.conn, live={})[0].after_handoff, 1)
+
     def test_review_stage_is_read_as_pr_without_a_warning(self):
         self.add_task("a", stage="PR", stage_raw="レビュー待ち")
         self.add_task("b", stage="チケット", stage_raw="あとで")
