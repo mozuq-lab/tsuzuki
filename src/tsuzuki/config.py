@@ -12,6 +12,8 @@ DEFAULT_DOC_EXTENSIONS = [
     ".md", ".markdown", ".mdx", ".txt", ".html", ".htm",
     ".csv", ".pdf", ".docx", ".pptx", ".xlsx",
 ]
+# タスクのカードで「片付け候補」の印を付けるファイル名の形（fnmatch の形。大文字と小文字は区別する）
+DEFAULT_CLEANUP_PATTERNS = ["*.orig", "*.rej", "*.bak", "*.tmp", "*.old", "*~", "*before-*", "*.before.*"]
 
 DEFAULT_EXCLUDE_DIRS = [
     ".git", "node_modules", ".venv", "venv", "__pycache__", ".mypy_cache",
@@ -53,10 +55,13 @@ class Config:
     doc_extensions: List[str] = field(default_factory=lambda: list(DEFAULT_DOC_EXTENSIONS))
     doc_scan: DocScan = field(default_factory=DocScan)
     headless_in_list: bool = False
+    forks_in_list: bool = False
     tasks_root: str = "~/tasks"
     ticket_url: Optional[str] = None
     new_conversation_prompt: str = "@{task_md} を読んで、次の一手から進めてください。"
+    doc_conversation_prompt: str = "@{doc} を読んで、書かれている作業を進めてください。"
     default_branches: List[str] = field(default_factory=lambda: ["main", "master", "develop"])
+    cleanup_patterns: List[str] = field(default_factory=lambda: list(DEFAULT_CLEANUP_PATTERNS))
 
 
 def ledger_dir_from(cli_value: Optional[str], env: Mapping[str, str]) -> Path:
@@ -84,8 +89,13 @@ def _validate(cfg: Config) -> None:
     if not isinstance(cfg.new_conversation_prompt, str) or "{task_md}" not in cfg.new_conversation_prompt:
         raise ConfigError(
             "設定 new_conversation_prompt は {task_md} を含む文字列にしてください: %r" % (cfg.new_conversation_prompt,))
+    if not isinstance(cfg.doc_conversation_prompt, str) or "{doc}" not in cfg.doc_conversation_prompt:
+        raise ConfigError(
+            "設定 doc_conversation_prompt は {doc} を含む文字列にしてください: %r" % (cfg.doc_conversation_prompt,))
     if not isinstance(cfg.default_branches, list) or not all(isinstance(b, str) for b in cfg.default_branches):
         raise ConfigError("設定 default_branches は文字列の配列にしてください: %r" % (cfg.default_branches,))
+    if not isinstance(cfg.cleanup_patterns, list) or not all(isinstance(p, str) and p for p in cfg.cleanup_patterns):
+        raise ConfigError("設定 cleanup_patterns は空でない文字列の配列にしてください: %r" % (cfg.cleanup_patterns,))
 
 
 def _from_dict(data: Dict[str, Any]) -> Config:

@@ -3,7 +3,7 @@
 書くのは「新しいタスクのフォルダーと task.md」と「既存の task.md の見出し情報の行と待っていることの欄」だけ。
 画面の設定から変えるのは title / ticket / repo / workspace の行と、題が変わったときの本文の見出しと、短い名前を
 変えたときの former_names の行（前のフォルダー名を足す）だけ。短い名前を変えたときは、フォルダーの名前も変える（下）。
-あとは、頼まれたときにタスクのフォルダーをゴミ箱へ動かす（消さずに、動かすだけ）ことと、ほかの場所の資料を
+あとは、頼まれたときにタスクのフォルダーか、その中の1つのファイルをゴミ箱へ動かす（消さずに、動かすだけ）ことと、ほかの場所の資料を
 タスクのフォルダーの直下へコピーする（元は変えず、今あるファイルも上書きしない）こと、置き場所の直下に
 README.md がなければ雛形から置くこと（今あるファイルは上書きしない）、頼まれたときに、置き場所の中でタスクの
 フォルダーの名前を変えること（同じ置き場所の中の os.rename だけで、ほかのフォルダーは上書きしない）。
@@ -11,6 +11,7 @@ README.md がなければ雛形から置くこと（今あるファイルは上�
 import os
 import re
 import shutil
+import stat
 import tempfile
 import unicodedata
 from datetime import datetime
@@ -27,6 +28,7 @@ CHANGED = "task.md が変わりました。読み直してください"
 NO_TRASH = "このディスクのゴミ箱が見つかりません。Finder でゴミ箱に入れてください"
 CANNOT_TRASH = "ゴミ箱に入れられませんでした（%s）。Finder でゴミ箱に入れてください"
 NOT_A_TASK_FOLDER = "ゴミ箱に入れられるのはタスクのフォルダーだけです: %s"
+NOT_A_TASK_FILE = "ゴミ箱に入れられるのは、タスクのフォルダーの中のふつうのファイル（task.md とリンクを除く）だけです: %s"
 NOT_A_COPY_TARGET = "コピー先はタスクのフォルダーだけです: %s"
 NOT_A_FILE = "資料が見つかりません: %s"
 NAME_TAKEN = "その名前のフォルダーがもうあります: %s"
@@ -300,6 +302,29 @@ def trash_task(task_dir: str, tasks_root: Path, *, home: str, claude_dir: Option
     それもあれば「名前 HH.MM.SS 2」…にする。trash_dir を渡せば、ゴミ箱を探さない（テスト用）。"""
     real = _check_task_folder(task_dir, tasks_root, NOT_A_TASK_FOLDER)
     _refuse_claude_dir(tasks_root, claude_dir)
+    return _move_to_trash(real, home=home, now=now, trash_dir=trash_dir)
+
+
+def trash_task_file(path: str, task_dir: str, tasks_root: Path, *, home: str, claude_dir: Optional[Path] = None,
+                    now: Optional[datetime] = None, trash_dir: Optional[str] = None) -> str:
+    """タスクのフォルダーの中の1つのファイルをゴミ箱へ動かし、動かした先のパスを返す。ふつうのファイル
+    （シンボリックリンクでない）で、実体がタスクのフォルダーの中にあり、task.md でないものだけ。名前の付け方は
+    trash_task と同じ。"""
+    folder = _check_task_folder(task_dir, tasks_root, NOT_A_TASK_FOLDER)
+    _refuse_claude_dir(tasks_root, claude_dir)
+    try:
+        st = os.lstat(path)
+    except OSError:
+        raise TaskWriteError(NOT_A_TASK_FILE % path)
+    real = os.path.realpath(path)
+    if (not stat.S_ISREG(st.st_mode) or os.path.basename(real).lower() == TASK_MD.lower()
+            or not is_inside(real, folder) or real == folder):
+        raise TaskWriteError(NOT_A_TASK_FILE % path)
+    return _move_to_trash(real, home=home, now=now, trash_dir=trash_dir)
+
+
+def _move_to_trash(real: str, *, home: str, now: Optional[datetime], trash_dir: Optional[str]) -> str:
+    """real（フォルダーか1つのファイル）を、同じディスクのゴミ箱へ os.rename で動かす（上書きはしない）。"""
     trash = trash_dir or find_trash(real, home)
     if not trash:
         raise TaskWriteError(NO_TRASH)

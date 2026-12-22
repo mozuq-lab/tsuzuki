@@ -34,14 +34,14 @@ from pathlib import Path
 from typing import Any, BinaryIO, Callable, Dict, FrozenSet, Iterator, List, Optional, Sequence, Tuple
 from urllib.parse import parse_qs, unquote
 
-from tsuzuki import focus as focusing, now as present, taskprep, taskviews, ui_now, ui_render, ui_tasks, views, workfile
+from tsuzuki import focus as focusing, now as present, taskprep, taskversions, taskviews, ui_now, ui_render, ui_tasks, views, workfile
 from tsuzuki.config import (Config, ConfigError, normalize_tasks_root_input, normalize_ticket_url, read_config,
                             resolve_tasks_root, write_tasks_root, write_ticket_url)
-from tsuzuki.export import display_path, readme_is_current, readme_section, rule_line, template_text
+from tsuzuki.export import display_path, readme_is_current, rule_line, template_text
 from tsuzuki.privacy import os_error_text
 from tsuzuki.indexer import UpdateReport, update, update_lock
-from tsuzuki.resume import (ActionOutcome, is_session_id, open_document, open_file, open_folder, open_place, resume,
-                            start_conversation)
+from tsuzuki.resume import (MODELS, ActionOutcome, is_session_id, open_document, open_file, open_folder, open_place,
+                            resume, start_conversation)
 from tsuzuki.vscode_ext import VSCodeTerminal, requests_dir
 from tsuzuki.retention import iso_utc
 from tsuzuki.search import (DEFAULT_TARGETS, MAX_TERM_CHARS, MAX_TERMS, ORDERS, RESULT_LIMIT, TARGETS, DocHit,
@@ -51,12 +51,13 @@ from tsuzuki.store import LEDGER_FILENAME, get_meta, open_ledger, set_meta
 from tsuzuki.taskindex import ROOT_KEY, forget_task, move_task, refresh_task, reset_task_index
 from tsuzuki.tasklinks import link_tasks, set_override
 from tsuzuki.taskprep import TaskPrepError
-from tsuzuki.taskpins import add_pin, remove_pin
+from tsuzuki.taskpins import add_pin, remove_pin, task_pins
 from tsuzuki.taskrename import current_path, rewrite_doc_links
 from tsuzuki.taskstart import start_dir
 from tsuzuki.tasks import SHARED_DIR, TASK_MD, is_task_dir_name, parse_task_md, stage_label, task_title, within
 from tsuzuki.taskwrite import (CHANGED, TaskWriteError, copy_into_task, create_task, place_tasks_readme, rename_task,
-                                renamed_folder_name, set_fields, set_waiting, short_name_of, trash_task, update_settings)
+                                renamed_folder_name, set_fields, set_waiting, short_name_of, trash_task, trash_task_file,
+                                update_settings)
 from tsuzuki.workspace import WorkspaceError, ensure_self_first
 
 TOKEN_FILE = "token"
@@ -121,7 +122,7 @@ PREP_RULE_PLACED = "%s に決まりの文を足しました"
 PREP_SKILLS_PLACED = "%s にスキルを置きました"
 PREP_ALLOW_PLACED = "%s の additionalDirectories にタスクの置き場所を足しました"
 PREP_RULE_LINE_ADDED = "%s に作業用のファイルの1行を足しました"
-README_SECTION_ADDED = "タスクの決まり（README.md）に、作業用のファイルの節を足しました: %s"
+README_SECTION_ADDED = "タスクの決まり（README.md）に、足りない節を足しました: %s"
 README_SECTION_DONE = "もう足してあります"
 PREP_DONE = "もう整っています"
 BAD_PREP_ITEM = "準備の項目が正しくありません"
@@ -165,6 +166,14 @@ SEEN_SET = "見たことにしました"
 SEEN_STALE = "この会話の状態が変わりました。読み直します"
 SEEN_BUSY = "台帳がふさがっていて、書けませんでした。少し待ってから、もう一度押してください"
 NOT_TASK_DOC = "このタスクの資料・作業用のファイルではありません"
+DOC_PROMPT_CHARS = 2000  # 資料から始める会話の依頼の長さの上限
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")  # 依頼に入れない文字（改行を含む。taskwrite と同じ）
+EMPTY_PROMPT = "依頼が空です"
+LONG_PROMPT = "依頼は %d 字までにしてください" % DOC_PROMPT_CHARS
+CONTROL_IN_PROMPT = "依頼に改行や制御文字は使えません"
+DASH_PROMPT = "依頼は「-」で始められません（claude のオプションと読まれるため）"
+NOT_CLEANUP = "このタスクのカードに、片付け候補として並んでいるファイルではありません"
+FILE_TRASHED = "%s をゴミ箱に入れました。戻すときは、Finder でゴミ箱からタスクのフォルダーへドラッグしてください"
 TASK_STATUSES = ("open", "done", "all")  # 一覧と左の状況の絞り込み（空は open）
 # http.server が自分で返す誤り（壊れた要求、知らない方法など）の文
 _HTTP_ERRORS = {400: "要求の形が正しくありません", 414: "要求が長すぎます", 431: "要求の見出しが大きすぎます",
@@ -599,6 +608,7 @@ def _page(app: App) -> bytes:
         has_tasks = conn.execute("SELECT 1 FROM tasks LIMIT 1").fetchone() is not None
     for mark, value in (("{{CSRF}}", app.csrf), ("{{RESUME_DEFAULT}}", app.cfg.resume_default),
                         ("{{HEADLESS_IN_LIST}}", "1" if app.cfg.headless_in_list else "0"),
+                        ("{{FORKS_IN_LIST}}", "1" if app.cfg.forks_in_list else "0"),
                         ("{{HAS_TASKS}}", "1" if has_tasks else "0")):
         page = page.replace(mark, html.escape(str(value), quote=True))
     return page.encode("utf-8")
@@ -693,17 +703,22 @@ def _frag_places(app: App, conn: sqlite3.Connection, _: None, p: _Params) -> str
 
 
 def _frag_list(app: App, conn: sqlite3.Connection, _: None, p: _Params) -> str:
-    """一覧。上限（views.LIST_LIMIT）で切ったかもしれないときだけ、条件に合う数を数えて知らせに出す。"""
+    """一覧。上限（views.LIST_LIMIT）で切ったかもしれないときだけ、条件に合う数を数えて知らせに出す。
+    「分岐元も並べる」でなければ、分岐元を分岐先の行の下に畳む（数も畳んだ後の行で数える）。"""
     place, days = p.number("place"), p.days(LIST_DAYS)
     headless = p.flag("headless", bool(app.cfg.headless_in_list))
-    limit = views.LIST_LIMIT
+    fold = not p.flag("forks", bool(app.cfg.forks_in_list))
+    limit, live = views.LIST_LIMIT, app.live()
     rows = views.list_sessions(conn, place_id=place, days=days, include_headless=headless, limit=limit,
-                               live=app.live())
+                               live=live, fold_forks=fold)
     total = len(rows)
     if total >= limit:
-        total = views.count_sessions(conn, place_id=place, days=days, include_headless=headless)
+        total = views.count_sessions(conn, place_id=place, days=days, include_headless=headless, fold_forks=fold,
+                                     live=live)
+    forks = views.fork_sources(conn, rows, place_id=place, days=days, include_headless=headless,
+                               live=live) if fold else {}
     return ui_render.frag_session_list(rows, selected=p.session("s"), total=total, place_id=place, days=days,
-                                       headless=headless)
+                                       headless=headless, forks=forks)
 
 
 def _frag_search(app: App, conn: sqlite3.Connection, _: None, p: _Params) -> str:
@@ -877,12 +892,12 @@ def _frag_task(app: App, conn: sqlite3.Connection, name: str, p: _Params) -> str
     detail = taskviews.task_detail(conn, name, live=app.live(), home=app.home, exclude_dirs=cfg.doc_scan.exclude_dirs,
                                    ticket_template=cfg.ticket_url, default_branches=cfg.default_branches,
                                    max_depth=cfg.doc_scan.max_depth, doc_extensions=cfg.doc_extensions,
-                                   max_files=cfg.doc_scan.max_files)
+                                   max_files=cfg.doc_scan.max_files, cleanup_patterns=cfg.cleanup_patterns)
     if detail is None:
         raise _HttpError(404, NOT_FOUND)
     return ui_tasks.frag_task_card(detail, resume_default=cfg.resume_default, home=app.home,
                                    vscode_terminal=app.vscode_terminal().installed(),
-                                   prep=_card_prep(app, conn, name))
+                                   prep=_card_prep(app, conn, name), doc_prompt=cfg.doc_conversation_prompt)
 
 
 def _frag_task_file(app: App, conn: sqlite3.Connection, name: str, p: _Params) -> str:
@@ -895,6 +910,14 @@ def _frag_task_file(app: App, conn: sqlite3.Connection, name: str, p: _Params) -
     except OSError:
         raise _HttpError(404, NOT_FOUND)
     return ui_tasks.frag_task_file(name, p.text("f"), path, content, home=app.home)
+
+
+def _frag_task_diff(app: App, conn: sqlite3.Connection, name: str, p: _Params) -> str:
+    """task.md の版 v とその前の版との違い（カードの「前の版との違い」の中身）。そのタスクの版だけ（ほかは 404）。"""
+    found = taskversions.version_diff(conn, name, p.number("v"))
+    if found is None:
+        raise _HttpError(404, NOT_FOUND)
+    return ui_tasks.frag_task_diff(*found)
 
 
 def _task_file(app: App, conn: sqlite3.Connection, task: str, rel: str) -> Optional[str]:
@@ -937,6 +960,8 @@ def _card_prep(app: App, conn: sqlite3.Connection, task: str) -> Optional[ui_tas
         rule_file=display_path(Path(start) / taskprep.RULE_FILE, app.home),
         skills_dir=display_path(Path(start) / ".claude" / "skills", app.home),
         allow_file=display_path(Path(prep.allow_file), app.home), stale=prep.stale,
+        readme_missing=tuple(h[3:] for h in prep.readme_missing),
+        stale_skills=tuple(display_path(Path(p), app.home) for p in prep.stale_skills),
         rule_line=rule_line(tasks_root_display=display_path(root, app.home)).rstrip("\n"))
 
 
@@ -1015,7 +1040,7 @@ _FRAGMENTS = {
     "/frag/place/": ("number", _frag_place), "/frag/doc/": ("number", _frag_doc),
     "/frag/task-filters": (None, _frag_task_filters), "/frag/tasks": (None, _frag_tasks),
     "/frag/task/": ("task", _frag_task), "/frag/new-task": (None, _frag_new_task),
-    "/frag/task-file/": ("task", _frag_task_file),
+    "/frag/task-file/": ("task", _frag_task_file), "/frag/task-diff/": ("task", _frag_task_diff),
     "/frag/task-settings/": ("task", _frag_task_settings), "/frag/now": (None, _frag_now),
 }  # type: Dict[str, Tuple[Optional[str], Callable[..., str]]]
 
@@ -1456,8 +1481,7 @@ def _api_tasks_readme(app: App, data: Dict[str, Any]) -> Dict[str, Any]:
                 if os.path.isfile(str(readme)) and readme_is_current(readme.read_text(encoding="utf-8",
                                                                                         errors="replace")):
                     return _task_done(README_SECTION_DONE)
-                taskprep.append_readme_section(str(root), readme_section(tasks_root_display=shown),
-                                               claude_dir=str(app.claude_dir))
+                taskprep.append_readme_section(str(root), shown, claude_dir=str(app.claude_dir))
                 return _task_done(README_SECTION_ADDED % (shown + "/README.md"))
             text = template_text("templates/tasks-README.md", tasks_root_display=shown)
             place_tasks_readme(root, text, claude_dir=app.claude_dir)
@@ -1530,6 +1554,33 @@ def _api_task_trash(app: App, data: Dict[str, Any]) -> Dict[str, Any]:
     return _task_done(TRASHED % root)
 
 
+def _api_task_file_trash(app: App, data: Dict[str, Any]) -> Dict[str, Any]:
+    """片付け候補のファイルを1つゴミ箱へ動かし、タスクを読み直す。動かすのは、サーバーが作り直したそのタスクの
+    カードに片付け候補として並ぶパス（このタスクのフォルダーの、印のない、名前が cleanup_patterns に合うファイル）
+    だけ。ふつうのファイルか・リンクでないか・実体がフォルダーの中かは、trash_task_file が動かす直前に確かめる。"""
+    task, path = _task_text(data, "task"), _task_text(data, "path")
+    cfg = app.cfg
+    with update_lock(app.ledger_dir), app.connect() as conn:
+        root = app.tasks_root
+        if root is None:
+            return _task_failed(NO_TASKS_ROOT)
+        folder = _task_folder(conn, task)
+        if folder is None:
+            return _task_failed(UNKNOWN_TASK)
+        listed = taskviews.task_cleanup_paths(conn, task, home=app.home, exclude_dirs=cfg.doc_scan.exclude_dirs,
+                                              patterns=cfg.cleanup_patterns, max_depth=cfg.doc_scan.max_depth,
+                                              doc_extensions=cfg.doc_extensions, max_files=cfg.doc_scan.max_files)
+        if path not in listed:
+            return _task_failed(NOT_CLEANUP)
+        try:
+            trash_task_file(path, folder, root, home=app.home, claude_dir=app.claude_dir)
+        except TaskWriteError as e:
+            return _task_failed(str(e))
+        _reread_task(app, conn, task)
+    app.forget_searches()
+    return _task_done(FILE_TRASHED % os.path.basename(path))
+
+
 def _api_task_pin(app: App, data: Dict[str, Any]) -> Dict[str, Any]:
     """資料か作業用のファイルに印を付ける（pin）・外す。印は台帳だけに書く（ファイルは変わらないので、タスクの
     読み直しはいらない）。付けるのは、サーバーが作り直したそのタスクの資料の一覧か作業用のファイルの一覧（どちらも
@@ -1582,6 +1633,43 @@ def _api_task_conversation(app: App, data: Dict[str, Any]) -> Dict[str, Any]:
     with app.connect() as conn:
         out = start_conversation(conn, task, how, cfg=app.cfg, runner=app.runner, sleep=app.sleep,
                                  terminal=app.vscode_terminal(), workspace=_task_workspace(app, conn, task))
+    answer = _outcome(out)
+    answer["command"] = out.command
+    return answer
+
+
+def _api_task_doc_conversation(app: App, data: Dict[str, Any]) -> Dict[str, Any]:
+    """タスクのカードの資料か作業用のファイルを読む依頼で、新しい会話を始める。path はサーバーが作り直したその
+    タスクの資料の一覧か作業用のファイルの一覧（上限で切る前。カードと同じ読み方）か、印を付けた資料にあるものだけ。依頼は画面で
+    書き換えられるので、長さと文字を確かめる。model は MODELS のどれかか空（指定しない）。copy なら何も起動せず、
+    貼り付けるコマンドを command で返す。"""
+    task, path, how = _task_text(data, "task"), _task_text(data, "path"), _task_text(data, "how")
+    prompt, model = _task_text(data, "prompt").strip(), _task_text(data, "model", "")
+    if model and model not in MODELS:
+        raise _HttpError(400, BAD_REQUEST % "model")
+    if not prompt:
+        return _task_failed(EMPTY_PROMPT)
+    if len(prompt) > DOC_PROMPT_CHARS:
+        return _task_failed(LONG_PROMPT)
+    if _CONTROL_CHARS.search(prompt):
+        return _task_failed(CONTROL_IN_PROMPT)
+    if prompt.startswith("-"):  # 引用しても、claude は - で始まる引数をオプションと読む
+        return _task_failed(DASH_PROMPT)
+    cfg = app.cfg
+    with app.connect() as conn:
+        folder = _task_folder(conn, task)
+        if folder is None:
+            return _task_failed(UNKNOWN_TASK)
+        scan = dict(home=app.home, exclude_dirs=cfg.doc_scan.exclude_dirs, max_depth=cfg.doc_scan.max_depth,
+                    doc_extensions=cfg.doc_extensions, max_files=cfg.doc_scan.max_files)
+        # 印を付けた資料は、会話を外したあとなど一覧になくてもカードに並ぶ（印は一覧にあるパスにしか付けられない）
+        if path not in taskviews.task_doc_paths(conn, task, **scan) and \
+                path not in taskviews.task_work_paths(conn, task, **scan) and \
+                path not in task_pins(conn, task, folder):
+            return _task_failed(NOT_TASK_DOC)
+        out = start_conversation(conn, task, how, cfg=cfg, runner=app.runner, sleep=app.sleep,
+                                 terminal=app.vscode_terminal(), workspace=_task_workspace(app, conn, task),
+                                 prompt=prompt, model=model or None)
     answer = _outcome(out)
     answer["command"] = out.command
     return answer
@@ -1681,6 +1769,7 @@ _ACTIONS = {"/api/resume": _api_resume, "/api/open": _api_open, "/api/open-place
             "/api/tasks-root": _api_tasks_root, "/api/tasks-readme": _api_tasks_readme,
             "/api/task-prep": _api_task_prep,
             "/api/task-conversation": _api_task_conversation, "/api/task-trash": _api_task_trash,
+            "/api/task-file-trash": _api_task_file_trash, "/api/task-doc-conversation": _api_task_doc_conversation,
             "/api/task-copy-doc": _api_task_copy_doc, "/api/task-pin": _api_task_pin,
             "/api/focus": _api_focus, "/api/now-seen": _api_now_seen,
             }  # type: Dict[str, Callable[[App, Dict[str, Any]], Dict[str, Any]]]

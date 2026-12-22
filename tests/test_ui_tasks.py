@@ -10,7 +10,8 @@ from tsuzuki.render import fmt_local
 from tsuzuki.retention import iso_utc
 from tsuzuki.tasks import STAGES, TaskFile, stage_label
 from tsuzuki.taskviews import DirStat, TaskDetail, TaskFileItem, TaskRow, TaskSessionItem
-from tsuzuki.ui_tasks import (WORKSPACE_NOTE, CardPrep, at_reference, frag_new_task, frag_task_card, frag_task_settings, frag_task_filters,
+from tsuzuki.config import Config
+from tsuzuki.ui_tasks import (DOC_PROMPT_DEFAULT, WORKSPACE_NOTE, CardPrep, at_reference, frag_new_task, frag_task_card, frag_task_settings, frag_task_filters,
                               frag_task_file, frag_task_list)
 from tsuzuki.workfile import FileText
 from tsuzuki.views import SessionRow
@@ -93,10 +94,17 @@ def session_item(rule="フォルダーで開始", confidence="confirmed", label=
 
 
 def file_item(path, *, rel_path=None, kind="other", kind_label="その他", title=None, excerpt="", relation=None,
-              doc_id=None, missing=False, copied=False, ext="", mtime=None, size=None) -> TaskFileItem:
+              doc_id=None, missing=False, copied=False, ext="", mtime=None, size=None, cleanup=False) -> TaskFileItem:
     return TaskFileItem(path=path, rel_path=rel_path or path, kind=kind, kind_label=kind_label,
                         title=title or path.rsplit("/", 1)[-1], excerpt=excerpt, relation=relation, doc_id=doc_id,
-                        missing=missing, copied=copied, ext=ext, mtime=mtime, size=size)
+                        missing=missing, copied=copied, ext=ext, mtime=mtime, size=size, cleanup=cleanup)
+
+
+def conv(path: str, label: str) -> str:
+    """行の「この資料で新しい会話」のボタン（依頼は既定の雛形から）。"""
+    ref = at_reference(path).replace('"', "&quot;")
+    return ('<button class="doc-conv" data-action="doc-conversation" data-path="%s" data-prompt="%s を読んで、書かれている'
+            '作業を進めてください。" aria-label="この資料で新しい会話：%s">この資料で新しい会話</button>' % (path, ref, label))
 
 
 def make_detail(*, stage="実装", stage_from_pr=False, warnings=(), file_path=None, row=None, **kw) -> TaskDetail:
@@ -161,6 +169,51 @@ class UiTasksTest(SafeMarkup, unittest.TestCase):
         self.assertIn('data-copy="@/Users/me/tasks/2026-11-20-a/task.md"', html)
         self.assertIn("推定（弱）", html)  # make_detail に推定（弱）のセッションを1つ入れておく
         self.assertNotIn(" style=", html)
+
+    def test_list_row_counts_prompts_after_the_handoff(self):
+        def row_html(**kw):
+            return frag_task_list([make_row(**kw)], selected=None, status="open")
+        self.assertNotIn("引き継ぎ後", row_html())
+        self.assertIn('<span class="after-handoff">引き継ぎ後 9回</span>', row_html(after_handoff=9))
+        self.assertIn('<span class="after-handoff many">引き継ぎ後 10回</span>', row_html(after_handoff=10))
+
+    def test_card_shows_the_difference_from_the_previous_version(self):
+        from tsuzuki.taskversions import SectionDiff, VersionItem
+        v3, v2, v1 = (VersionItem(3, "2026-11-21T09:40:00Z", 3.0, 10), VersionItem(2, "2026-11-21T08:00:00Z", 2.0, 9),
+                      VersionItem(1, "2026-11-20T08:00:00Z", 1.0, 8))
+        diff = (v3, v2, [SectionDiff("## 現在地", ["- 足した <b>"], ["- 消した"])])
+        html = frag_task_card(make_detail(versions=[v3, v2, v1], version_diff=diff), resume_default="vscode")
+        self.assertIn('<details class="md-diff"><summary>前の版との違い</summary>', html)
+        self.assertIn('<select class="md-version" data-task="2026-11-20-a">', html)
+        self.assertIn('<option value="3" selected="">', html)
+        self.assertIn('<option value="2">', html)
+        self.assertNotIn('<option value="1"', html)  # 一番古い版は、前の版がないので選べない
+        self.assertIn('<div class="diff-h">## 現在地</div><div class="diff-del">− - 消した</div>'
+                      '<div class="diff-add">＋ - 足した &lt;b&gt;</div>', html)
+        self.assertNotIn("前の版との違い", frag_task_card(make_detail(versions=[v1], version_diff=(v1, None, [])),
+                                                       resume_default="vscode"))
+
+    def test_card_marks_long_sections(self):
+        html = frag_task_card(make_detail(long_sections=[("現在地", 1200), ("決めたこと", 1500)]), resume_default="vscode")
+        self.assertIn('<span class="long">長い（1,200字）</span>', html)
+        self.assertIn('決めたこと<span class="long">長い（1,500字）</span>', html)
+
+    def test_card_offers_to_write_pr_to_task_md(self):
+        html = frag_task_card(make_detail(stage="PR", stage_from_pr=True), resume_default="vscode")
+        self.assertRegex(html, r'<button[^>]*data-action="task-stage"[^>]*data-stage="PR"[^>]*>段階を PR にする</button>')
+        html = frag_task_card(make_detail(stage="実装"), resume_default="vscode")
+        self.assertNotIn("段階を PR にする", html)
+
+    def test_card_says_how_the_stage_was_read_and_where_the_pr_came_from(self):
+        html = frag_task_card(make_detail(stage="PR", stage_alias="レビュー<待ち>"), resume_default="vscode")
+        self.assertIn("task.md の段階「レビュー&lt;待ち&gt;」を PR と読んでいます", html)
+        html = frag_task_card(make_detail(prs=[], pr_said=True), resume_default="vscode")
+        self.assertIn("PR 番号なし（本人の入力から）", html)
+        html = frag_task_card(make_detail(prs=["#5", "https://github.com/o/r/pull/7"], pr_said=True),
+                              resume_default="vscode")
+        self.assertIn("PR #5", html)
+        self.assertIn('href="https://github.com/o/r/pull/7"', html)
+        self.assertNotIn("番号なし", html)
 
     def test_at_reference(self):
         self.assertEqual(at_reference("/Users/me/tasks/a/task.md"), "@/Users/me/tasks/a/task.md")
@@ -259,7 +312,7 @@ class UiTasksTest(SafeMarkup, unittest.TestCase):
         self.assertEqual(re.findall(r'<div class="prep-what">([^<]*)</div>', html), [
             "~/tasks/README.md がありません",
             "~/dev/app/CLAUDE.local.md に、タスクの決まりを読む文を足します",
-            "task-start・task-handoff を ~/dev/app/.claude/skills に置きます",
+            "task-start・task-handoff・session-recall を ~/dev/app/.claude/skills に置きます",
             "~/dev/app/.claude/settings.local.json の additionalDirectories に、タスクの置き場所を足します"])
         self.assertEqual(len(m.tags_with("data-action", "tasks-readme")), 1)
         prep = m.tags_with("data-action", "task-prep")
@@ -284,6 +337,17 @@ class UiTasksTest(SafeMarkup, unittest.TestCase):
                          '<button class="btn" data-action="task-prep" data-item="rule">足す</button>'
                          '<button class="btn" data-action="copy" data-copy="- 作業用のファイルの1行">1行をコピー</button>')
         self.assertNotIn('class="prep"', self.card_prep([], stale=()))
+
+    def test_card_prep_marks_old_skills_and_says_they_are_not_overwritten(self):
+        html = self.card_prep([], stale=("readme", "skills"), readme_missing=("引き継ぎを書くとき",),
+                              stale_skills=("~/.claude/skills/task-start/SKILL.md",))
+        self.assertEqual(re.findall(r'<div class="prep-name">([^<]*)</div>', html),
+                         ["△ 決まりのファイル（古い）", "△ スキル（古い）"])
+        self.assertEqual(re.findall(r'<div class="prep-what">([^<]*)</div>', html), [
+            "~/tasks/README.md に「引き継ぎを書くとき」の節がありません。末尾に足します",
+            "~/.claude/skills/task-start/SKILL.md に、今の手順がありません。上書きはしないので、"
+            "消してから「置く」を押すと、~/dev/app/.claude/skills に今のスキルを置きます"])
+        self.assertIn('data-action="task-prep" data-item="skills">置く</button>', html)
 
     def test_card_prep_shows_only_what_is_missing_and_nothing_when_complete(self):
         html = self.card_prep(["allow"])
@@ -397,7 +461,7 @@ class UiTasksTest(SafeMarkup, unittest.TestCase):
         html = frag_task_card(d, resume_default="vscode")
         m = self.assertSafe(html)
         self.assertTrue(html.startswith('<div class="task-card" data-task="2026-11-20-a" data-mtime="1795243515.25" '
-                                        'data-size="321">'), html[:200])
+                                        'data-size="321" data-hows="vscode,copy">'), html[:200])
         self.assertIn("<h4>ログインのセッション切れを延ばす</h4>", html)
         meta = re.search(r'<div class="meta">(.*?)</div>', html).group(1)
         meta = re.sub(r"<button.*?</button>", "", meta)  # パスの後ろのコピーのボタンは別に調べる
@@ -632,10 +696,11 @@ class UiTasksTest(SafeMarkup, unittest.TestCase):
             'aria-pressed="false" aria-label="印を付ける：research-expiry.md" title="印を付ける">☆</button>'
             '<span class="ty">調査</span>'
             '<span class="p" data-doc="12" title="期限はどこで決まるか\n{t}/research-expiry.md\n期限は2か所で決まる">'
-            '<span class="tt">期限はどこで決まるか</span><span class="fn"><span class="fb">research-expiry.md</span></span>'
+            '<span class="tt">期限はどこで決まるか</span><span class="fn"><span class="fb">research-expiry.md</span>'
+            + conv(TASK + "/research-expiry.md", "research-expiry.md") + '</span>'
             '</span><span class="rl">作った</span><span class="tm"></span><span class="sz"></span>').format(t=TASK))
         # ファイル名の列：共通の資料は置き場所からのパス、ほかの場所の資料はパス（フォルダーの部分と名前に分ける）
-        self.assertIn('<span class="fn"><span class="fd">shared/</span><span class="fb">auth-overview.md</span></span>',
+        self.assertIn('<span class="fn"><span class="fd">shared/</span><span class="fb">auth-overview.md</span><button',
                       rows[2])
         self.assertIn('<span class="fd">/Users/me/dev/web-app/docs/</span><span class="fb">api.md</span>', rows[3])
         tilde = frag_task_card(d, resume_default="vscode", home=HOME)
@@ -656,7 +721,7 @@ class UiTasksTest(SafeMarkup, unittest.TestCase):
         # 題がファイル名と同じなら、ファイル名の列を空ける（ファイル名の列に名前だけを出す所）
         plain = frag_task_card(make_detail(folder_files=[file_item(TASK + "/memo.md", rel_path="memo.md")]),
                                resume_default="vscode")
-        self.assertIn('<span class="tt">memo.md</span><span class="fn"></span>', plain)
+        self.assertIn('<span class="tt">memo.md</span><span class="fn"><button class="doc-conv"', plain)  # 名前は出さない
         other = frag_task_card(make_detail(other_docs=[file_item("/Users/me/x/memo.md")]), resume_default="vscode")
         self.assertIn('<span class="tt">memo.md</span><span class="fn"><span class="fd">/Users/me/x/</span>', other)
 
@@ -686,7 +751,8 @@ class UiTasksTest(SafeMarkup, unittest.TestCase):
                 t=TASK, w=fmt_local(iso_utc(when))))
         self.assertIn('aria-label="@ をコピー：old site/b/"', dirs_rows[2])
         # フォルダーの中の行のファイル名の列は、名前だけ
-        self.assertIn('<span class="tt">X</span><span class="fn"><span class="fb">x.html</span></span>', folder)
+        self.assertIn('<span class="tt">X</span><span class="fn"><span class="fb">x.html</span>%s</span>'
+                      % conv(TASK + "/old site/b/x.html", "old site/b/x.html"), folder)
         # / で始まる相対パス（来ないはずの形）でも、空の名前のフォルダーを作らない
         odd = frag_task_card(make_detail(folder_files=[file_item("/x/a.md", rel_path="/x/a.md")]), resume_default="vscode")
         self.assertNotIn('class="dn"', odd)
@@ -716,7 +782,7 @@ class UiTasksTest(SafeMarkup, unittest.TestCase):
             'aria-pressed="false" aria-label="印を付ける：check-login.sql" title="印を付ける">☆</button>'
             '<span class="ty">SQL</span>'
             '<span class="p" data-file="check-login.sql" title="{t}/check-login.sql"><span class="fn">'
-            '<span class="fb">check-login.sql</span></span>'
+            '<span class="fb">check-login.sql</span>' + conv(TASK + "/check-login.sql", "check-login.sql") + '</span>'
             '</span><span class="rl">書いた</span><span class="tm">{w}</span><span class="sz">1KB</span>').format(
                 t=TASK, w=when))
         self.assertIn('<span class="p" data-doc="40" title=', rows[1])
@@ -763,6 +829,38 @@ class UiTasksTest(SafeMarkup, unittest.TestCase):
         only = frag_task_card(make_detail(work_pinned=pinned[1:], work_total=1), resume_default="vscode")
         self.assertIn('<div class="sec">作業用のファイル 1</div>', only)
         self.assertIn("印を付けたファイル", only)
+
+    def test_doc_conversation_buttons(self):
+        # 資料と作業用のファイルの行に「この資料で新しい会話」。雛形と開き方はカードに持たせる。見つからない行には出さない
+        work = [file_item(TASK + "/a.http", rel_path="a.http", ext=".http"),
+                file_item(TASK + "/gone.sql", rel_path="gone.sql", ext=".sql", missing=True)]
+        html = frag_task_card(make_detail(work_files=work, work_total=2), resume_default="vscode",
+                              doc_prompt="@{doc} を読んで")
+        self.assertIn('data-hows="vscode,copy"', html)
+        for path in (TASK + "/research-expiry.md", ROOT + "/shared/auth-overview.md", TASK + "/a.http"):
+            self.assertIn('<button class="doc-conv" data-action="doc-conversation" data-path="%s" data-prompt="@%s を読んで"'
+                          % (path, path), html)
+        self.assertNotIn('data-action="doc-conversation" data-path="%s/gone.sql"' % TASK, html)
+        both = frag_task_card(make_detail(), resume_default="terminal", vscode_terminal=True)
+        self.assertIn('data-hows="terminal,vscode-terminal,copy"', both)
+        self.assertIn('data-hows="copy"', frag_task_card(make_detail(), resume_default="copy"))
+        self.assertIn('data-prompt="@%s/research-expiry.md を読んで、書かれている作業を進めてください。"' % TASK, both)
+        self.assertEqual(DOC_PROMPT_DEFAULT, Config().doc_conversation_prompt)
+
+    def test_cleanup_candidates(self):
+        # 片付け候補：印と「ゴミ箱へ」（確かめる文つき）。資料の行にも作業用のファイルの行にも。見つからなければ出さない
+        doc = file_item(TASK + "/plan.before-edit.md", rel_path="plan.before-edit.md", title="計画", cleanup=True)
+        work = [file_item(TASK + "/sub/a.sql.bak", rel_path="sub/a.sql.bak", ext=".bak", cleanup=True),
+                file_item(TASK + "/gone.tmp", rel_path="gone.tmp", ext=".tmp", cleanup=True, missing=True)]
+        base = make_detail()
+        html = frag_task_card(make_detail(folder_files=base.folder_files + [doc], work_files=work, work_total=2),
+                              resume_default="vscode")
+        self.assertEqual(html.count('<span class="tag cleanup"'), 2)
+        self.assertIn('<button class="trash-file" data-action="task-file-trash" data-path="%s/plan.before-edit.md" '
+                      'data-confirm="「plan.before-edit.md」をゴミ箱に入れます。"' % TASK, html)
+        self.assertIn('data-action="task-file-trash" data-path="%s/sub/a.sql.bak"' % TASK, html)
+        self.assertNotIn('data-path="%s/gone.tmp" data-confirm' % TASK, html)
+        self.assertNotIn("片付け候補", frag_task_card(make_detail(), resume_default="vscode"))
 
     def test_work_files_folder_heading(self):
         work = lambda html: html[html.index('<div class="sec">作業用のファイル'):]  # 資料の段にも同じ見出しがある

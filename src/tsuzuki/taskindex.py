@@ -3,6 +3,7 @@ tasks の行と資料を入れ、消えたタスクの行を消す。task.md を
 import json
 import os
 import sqlite3
+import time
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Set, Tuple
 
@@ -10,11 +11,13 @@ from tsuzuki.config import Config
 from tsuzuki.documents import upsert_document
 from tsuzuki.places import place_id_for
 from tsuzuki.privacy import os_error_text
+from tsuzuki.retention import iso_utc
 from tsuzuki.store import get_meta, set_meta
 from tsuzuki.tasks import (
     SHARED_DIR, TASK_MD, created_from_name, discover_tasks, is_task_dir_name, list_task_files, parse_task_md,
     ref_paths, task_title,
 )
+from tsuzuki.taskversions import save_version
 
 SHARED_MTIME_KEY = "tasks:shared_mtime"
 ROOT_KEY = "tasks:root"  # 台帳に入れたときのタスクの置き場所（変わったら、古い置き場所の行を空にする）
@@ -119,7 +122,10 @@ def _sync_one(conn, cfg: Config, root: str, home: str, task_dir: str, place_id: 
     if not force and row is not None and tuple(row) == (st.st_mtime, st.st_size, signature, task_dir):
         return False
     with open(md_path, encoding="utf-8", errors="replace") as f:
-        tf = parse_task_md(f.read())
+        text = f.read()
+    tf = parse_task_md(text)
+    # 版は行（変化の印）より先に残す。途中で止まっても、次の回は同じ中身なので重ねない
+    save_version(conn, name, text, md_mtime=st.st_mtime, now_iso=iso_utc(time.time()))
     # 資料を先に入れ、行（変化の印）は最後に書く。途中で止まっても、次の回にやり直せる
     ok = _index_documents(conn, cfg, root, home, files, place_id)
     _drop_missing_documents(conn, task_dir, set(files))
@@ -131,6 +137,7 @@ def _sync_one(conn, cfg: Config, root: str, home: str, task_dir: str, place_id: 
         "sections": json.dumps(tf.sections, ensure_ascii=False),
         "refs": json.dumps(ref_paths(tf.sections.get("資料"), task_dir, home), ensure_ascii=False),
         "former": json.dumps(tf.former_names, ensure_ascii=False),
+        "prs": json.dumps(tf.prs, ensure_ascii=False),
         "md_mtime": st.st_mtime, "md_size": st.st_size, "files_mtime": signature if ok else 0.0,
     }
     return _write_row(conn, name, values)
@@ -214,6 +221,7 @@ def move_task(conn, old: str, new: str, old_path: str) -> None:
     with conn:
         conn.execute("UPDATE OR REPLACE task_overrides SET task = ? WHERE task = ?", (new, old))
         conn.execute("UPDATE OR REPLACE task_pins SET task = ? WHERE task = ?", (new, old))
+        conn.execute("UPDATE task_md_versions SET task = ? WHERE task = ?", (new, old))
         _delete_task_rows(conn, old, old_path, keep_overrides=True)
 
 
@@ -223,13 +231,15 @@ def _drop_task(conn, name: str, path: Optional[str], *, keep_overrides: bool = F
 
 
 def _delete_task_rows(conn, name: str, path: Optional[str], *, keep_overrides: bool) -> None:
-    """タスクの行・会話との結び付き・（keep_overrides でなければ）手で直した記録と資料の印・path の下の資料を消す。
+    """タスクの行・会話との結び付き・（keep_overrides でなければ）手で直した記録と資料の印と task.md の版・
+    path の下の資料を消す。
     書き込みの区切り（with conn）は呼び出し側が持つ。"""
     conn.execute("DELETE FROM tasks WHERE name = ?", (name,))
     conn.execute("DELETE FROM task_sessions WHERE task = ?", (name,))
     if not keep_overrides:
         conn.execute("DELETE FROM task_overrides WHERE task = ?", (name,))
         conn.execute("DELETE FROM task_pins WHERE task = ?", (name,))
+        conn.execute("DELETE FROM task_md_versions WHERE task = ?", (name,))
     if path:
         low, high = _bounds(path)
         conn.execute("DELETE FROM documents WHERE path >= ? AND path < ?", (low, high))

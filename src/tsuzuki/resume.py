@@ -26,6 +26,9 @@ REASON_CHARS = 200  # 失敗の理由として出す、外のコマンドの std
 
 _SESSION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 _TASK_MD_MARK = re.compile(r"@?\{task_md\}")  # 新しい会話の依頼の雛形の、task.md の入る所
+_DOC_MARK = re.compile(r"@?\{doc\}")  # 資料から始める会話の依頼の雛形の、資料の入る所
+MODELS = ("sonnet", "opus", "haiku")  # 新しい会話で選べるモデル（claude --model に渡す名前）
+NO_MODEL_IN_PANEL = "（VS Code のパネルでは、モデルを選べません）"
 
 
 def is_session_id(s: str) -> bool:
@@ -252,13 +255,21 @@ def conversation_prompt(template: str, task_md: str) -> str:
     return _TASK_MD_MARK.sub(lambda m: at_reference(task_md) if m.group(0).startswith("@") else task_md, template)
 
 
-def claude_new(prompt: str) -> str:
-    """依頼を渡して新しい会話を始める claude のコマンド（フォルダーの移動を含まない）。"""
-    return "claude " + shlex.quote(prompt)
+def doc_prompt(template: str, path: str) -> str:
+    """資料から始める会話の依頼。雛形の @{doc} を資料の @ の形に、@ のない {doc} を絶対パスに置き換える。"""
+    return _DOC_MARK.sub(lambda m: at_reference(path) if m.group(0).startswith("@") else path, template)
 
 
-def new_conversation_command(cwd: str, prompt: str) -> str:
-    return "cd " + shlex.quote(cwd) + " && " + claude_new(prompt)
+def claude_new(prompt: str, model: Optional[str] = None) -> str:
+    """依頼を渡して新しい会話を始める claude のコマンド（フォルダーの移動を含まない）。model は MODELS のどれかか
+    None（ほかは ValueError。実行される文字列に、画面から来た文字を引用せずに混ぜないため）。"""
+    if model is not None and model not in MODELS:
+        raise ValueError("モデルの名前が正しくありません: %r" % (model,))
+    return "claude " + ("--model %s " % model if model else "") + shlex.quote(prompt)
+
+
+def new_conversation_command(cwd: str, prompt: str, model: Optional[str] = None) -> str:
+    return "cd " + shlex.quote(cwd) + " && " + claude_new(prompt, model)
 
 
 def vscode_new_steps(cwd: str, prompt: str, app: str, window: Optional[str] = None) -> List[List[str]]:
@@ -268,21 +279,25 @@ def vscode_new_steps(cwd: str, prompt: str, app: str, window: Optional[str] = No
             ["open", VSCODE_PROMPT_URI.format(prompt=urllib.parse.quote(prompt, safe=""))]]
 
 
-def terminal_new_steps(cwd: str, prompt: str) -> List[List[str]]:
+def terminal_new_steps(cwd: str, prompt: str, model: Optional[str] = None) -> List[List[str]]:
     return [["osascript",
              "-e", 'tell application "Terminal" to do script '
-                   + applescript_quote(new_conversation_command(cwd, prompt)),
+                   + applescript_quote(new_conversation_command(cwd, prompt, model)),
              "-e", 'tell application "Terminal" to activate']]
 
 
 def start_conversation(conn: sqlite3.Connection, task: str, how: str, *, cfg: Config, runner=_run,
                        sleep=time.sleep, isdir=os.path.isdir, terminal: Optional[VSCodeTerminal] = None,
-                       workspace: Optional[str] = None) -> ActionOutcome:
+                       workspace: Optional[str] = None, prompt: Optional[str] = None,
+                       model: Optional[str] = None) -> ActionOutcome:
     """workspace（タスクのワークスペース）があれば、vscode・vscode-terminal はその窓で開く。vscode-terminal・
     terminal・copy は、.code-workspace のあるフォルダーから始める（vscode のパネルは、VS Code が窓の最初の
-    フォルダーで始める）。"""
+    フォルダーで始める）。prompt を渡せば、設定の雛形の代わりにその依頼で始める（資料から始める会話）。
+    model（MODELS のどれか）は claude --model に渡す。VS Code のパネルは使わない（URI でモデルを渡せない）。"""
     if how not in ("vscode", "vscode-terminal", "terminal", "copy"):
         return ActionOutcome(False, False, "開き方が正しくありません")
+    if model is not None and model not in MODELS:
+        return ActionOutcome(False, False, "モデルが正しくありません")
     row = conn.execute("SELECT path, repo_resolved FROM tasks WHERE name = ?", (task,)).fetchone()
     if row is None:
         return ActionOutcome(False, False, "台帳にないタスクです")
@@ -290,7 +305,8 @@ def start_conversation(conn: sqlite3.Connection, task: str, how: str, *, cfg: Co
     cwd = start_dir(task_dir, repo, None, isdir=isdir)
     if not cwd or not isdir(cwd):
         return ActionOutcome(False, False, "作業ディレクトリが見つかりません: %s" % cwd)
-    prompt = conversation_prompt(cfg.new_conversation_prompt, os.path.join(task_dir, TASK_MD))
+    if prompt is None:
+        prompt = conversation_prompt(cfg.new_conversation_prompt, os.path.join(task_dir, TASK_MD))
     window = None
     if workspace is not None:
         missing = _missing_workspace(workspace)
@@ -300,11 +316,13 @@ def start_conversation(conn: sqlite3.Connection, task: str, how: str, *, cfg: Co
         if how != "vscode":
             cwd = start_dir(task_dir, repo, workspace, isdir=isdir)
     if how == "copy":
-        return ActionOutcome(True, False, "コマンドをコピーしました", new_conversation_command(cwd, prompt))
+        return ActionOutcome(True, False, "コマンドをコピーしました", new_conversation_command(cwd, prompt, model))
     if how == "vscode":
-        return _execute(vscode_new_steps(cwd, prompt, cfg.vscode_app, window), "VS Code で新しい会話を開きました",
+        done = "VS Code で新しい会話を開きました" + (NO_MODEL_IN_PANEL if model else "")
+        return _execute(vscode_new_steps(cwd, prompt, cfg.vscode_app, window), done,
                         runner=runner, sleep=sleep, delay_ms=cfg.vscode_uri_delay_ms)
     if how == "vscode-terminal":
-        return _in_vscode_terminal(terminal, cwd, claude_new(prompt), "VS Code のターミナルで新しい会話を始めました",
-                                   cfg=cfg, runner=runner, sleep=sleep, window=window)
-    return _execute(terminal_new_steps(cwd, prompt), "Terminal で新しい会話を始めました", runner=runner)
+        return _in_vscode_terminal(terminal, cwd, claude_new(prompt, model),
+                                   "VS Code のターミナルで新しい会話を始めました", cfg=cfg, runner=runner, sleep=sleep,
+                                   window=window)
+    return _execute(terminal_new_steps(cwd, prompt, model), "Terminal で新しい会話を始めました", runner=runner)

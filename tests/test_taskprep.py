@@ -57,6 +57,18 @@ class StaleTest(Base):
         self.assertNotIn("readme", c.missing)
         self.assertEqual(c.stale, ("readme",))
         self.write(os.path.join(self.root, "README.md"), "# 決まり\n\n## 作業用のファイル\n")
+        self.assertEqual(self.stale(self.repo), ("readme",))  # 引き継ぎを書くときの節もいる
+        c = taskprep.check(self.repo, self.root, home=self.home, claude_dir=self.claude)
+        self.assertEqual(c.readme_missing, ("## 引き継ぎを書くとき",))
+        self.write(os.path.join(self.root, "README.md"), "# 決まり\n\n## 作業用のファイル\n\n## 引き継ぎを書くとき\n")
+        self.assertEqual(self.stale(self.repo), ())
+
+    def test_only_the_missing_sections_are_appended(self):
+        readme = os.path.join(self.root, "README.md")
+        self.write(readme, "# 決まり\n\n## 作業用のファイル\n- 自分の文\n")
+        taskprep.append_readme_section(self.root, "~/tasks", claude_dir=self.claude)
+        self.assertEqual(self.read(readme).decode("utf-8"), "# 決まり\n\n## 作業用のファイル\n- 自分の文\n\n" + readme_section(
+            tasks_root_display="~/tasks", headings=("## 引き継ぎを書くとき",)))
         self.assertEqual(self.stale(self.repo), ())
 
     def test_an_unreadable_readme_is_not_called_stale(self):
@@ -123,7 +135,7 @@ class StaleTest(Base):
             with self.subTest(old=old):
                 self.write(readme, old, binary=True)
                 os.chmod(readme, 0o600)
-                self.assertEqual(taskprep.append_readme_section(self.root, self.section(), claude_dir=self.claude),
+                self.assertEqual(taskprep.append_readme_section(self.root, "~/tasks", claude_dir=self.claude),
                                  readme)
                 data = self.read(readme)
                 nl = b"\r\n" if b"\r\n" in old else b"\n"
@@ -131,24 +143,24 @@ class StaleTest(Base):
                 self.assertEqual(stat.S_IMODE(os.stat(readme).st_mode), 0o600)
                 self.assertEqual(self.stale(self.repo), ())
                 with self.assertRaises(TaskPrepError):
-                    taskprep.append_readme_section(self.root, self.section(), claude_dir=self.claude)
+                    taskprep.append_readme_section(self.root, "~/tasks", claude_dir=self.claude)
                 self.assertEqual(self.read(readme), data)
 
     def test_readme_section_refuses_a_missing_file_a_link_and_the_claude_dir(self):
         readme = os.path.join(self.root, "README.md")
         with self.assertRaises(TaskPrepError) as e:
-            taskprep.append_readme_section(self.root, self.section(), claude_dir=self.claude)
+            taskprep.append_readme_section(self.root, "~/tasks", claude_dir=self.claude)
         self.assertEqual(str(e.exception), "README.md がありません: %s" % readme)
         target = os.path.join(self.top, "real-readme.md")
         self.write(target, "x")
         os.symlink(target, readme)
         with self.assertRaises(TaskPrepError):
-            taskprep.append_readme_section(self.root, self.section(), claude_dir=self.claude)
+            taskprep.append_readme_section(self.root, "~/tasks", claude_dir=self.claude)
         self.assertEqual(self.read(target), b"x")
         inside = os.path.join(self.claude, "tasks")
         self.write(os.path.join(inside, "README.md"), "x")
         with self.assertRaises(TaskPrepError):
-            taskprep.append_readme_section(inside, self.section(), claude_dir=self.claude)
+            taskprep.append_readme_section(inside, "~/tasks", claude_dir=self.claude)
         self.assertEqual(self.read(os.path.join(inside, "README.md")), b"x")
 
 
@@ -197,9 +209,21 @@ class CheckTest(Base):
         self.write(os.path.join(self.repo, "CLAUDE.md"), "関係ない")
         self.assertIn("rule", self.missing(self.repo))
 
+    def test_skills_without_the_session_lookup_are_stale_and_kept(self):
+        for n in ("task-start", "task-handoff", "session-recall"):
+            self.write(os.path.join(self.repo, ".claude", "skills", n, "SKILL.md"), "session-tasks.json を引く。recall_turns を読む")
+        self.assertNotIn("skills", self.stale(self.repo))
+        old = os.path.join(self.claude, "skills", "task-start", "SKILL.md")
+        self.write(old, "古いスキル")
+        c = taskprep.check(self.repo, self.root, home=self.home, claude_dir=self.claude)
+        self.assertEqual((c.stale, c.stale_skills), (("skills",), (old,)))
+        self.assertNotIn("skills", c.missing)
+        taskprep.place_skills(self.repo, tasks_root_display="~/tasks", claude_dir=self.claude)
+        self.assertEqual(self.read(old), "古いスキル".encode("utf-8"))  # 上書きしない
+
     def test_skills_in_start_parent_up_to_git_root_and_global(self):
         def put(base):
-            for n in ("task-start", "task-handoff"):
+            for n in ("task-start", "task-handoff", "session-recall"):
                 self.write(os.path.join(base, ".claude", "skills", n, "SKILL.md"))
         put(self.repo)
         self.assertNotIn("skills", self.missing(os.path.join(self.repo, "src")))
@@ -208,15 +232,15 @@ class CheckTest(Base):
         self.assertIn("skills", self.missing(self.repo))
         put(os.path.join(self.top, "home", "dev"))  # git root より上の親には見に行かない
         self.assertIn("skills", self.missing(self.repo))
-        for n in ("task-start", "task-handoff"):
+        for n in ("task-start", "task-handoff", "session-recall"):
             self.write(os.path.join(self.claude, "skills", n, "SKILL.md"))
         self.assertNotIn("skills", self.missing(self.repo))
 
     def test_skills_outside_a_repo_look_only_at_the_start_folder(self):
-        for n in ("task-start", "task-handoff"):
+        for n in ("task-start", "task-handoff", "session-recall"):
             self.write(os.path.join(self.root, ".claude", "skills", n, "SKILL.md"))
         self.assertIn("skills", self.missing(self.task))
-        for n in ("task-start", "task-handoff"):
+        for n in ("task-start", "task-handoff", "session-recall"):
             self.write(os.path.join(self.task, ".claude", "skills", n, "SKILL.md"))
         self.assertNotIn("skills", self.missing(self.task))
 
@@ -339,6 +363,22 @@ class RuleTest(Base):
         self.assertEqual(os.listdir(self.claude), [])
 
 
+    def test_a_missing_third_skill_is_placed_without_touching_the_others(self):
+        # 前の版で2つだけ置いた所：足りないスキル（session-recall）だけを置き、前からある2つは変えない
+        for n in ("task-start", "task-handoff"):
+            self.write(os.path.join(self.repo, ".claude", "skills", n, "SKILL.md"), "session-tasks.json を引く")
+        self.assertIn("skills", self.missing(self.repo))
+        _, placed, kept = taskprep.place_skills(self.repo, tasks_root_display="~/tasks", claude_dir=self.claude)
+        self.assertEqual((placed, kept), (["session-recall"], ["task-start", "task-handoff"]))
+        self.assertNotIn("skills", self.missing(self.repo))
+        self.assertNotIn("skills", self.stale(self.repo))
+        # 目印（recall_turns）のない session-recall は古いとする
+        old = os.path.join(self.repo, ".claude", "skills", "session-recall", "SKILL.md")
+        self.write(old, "古い探し方")
+        c = taskprep.check(self.repo, self.root, home=self.home, claude_dir=self.claude)
+        self.assertEqual((c.stale, c.stale_skills), (("skills",), (old,)))
+
+
 class SkillsTest(Base):
     def place(self, start=None):
         return taskprep.place_skills(start or self.repo, tasks_root_display="~/tasks", claude_dir=self.claude)
@@ -346,7 +386,7 @@ class SkillsTest(Base):
     def test_places_both_from_the_templates(self):
         skills_dir, placed, kept = self.place()
         self.assertEqual(skills_dir, os.path.join(self.repo, ".claude", "skills"))
-        self.assertEqual(placed, ["task-start", "task-handoff"])
+        self.assertEqual(placed, ["task-start", "task-handoff", "session-recall"])
         self.assertEqual(kept, [])
         for n in placed:
             path = os.path.join(skills_dir, n, "SKILL.md")
@@ -365,7 +405,7 @@ class SkillsTest(Base):
         mine = os.path.join(self.repo, ".claude", "skills", "task-handoff", "SKILL.md")
         self.write(mine, "自分の")
         _, placed, kept = self.place()
-        self.assertEqual((placed, kept), (["task-start"], ["task-handoff"]))
+        self.assertEqual((placed, kept), (["task-start", "session-recall"], ["task-handoff"]))
         self.assertEqual(self.read(mine), "自分の".encode("utf-8"))
 
     def test_a_skill_link_to_a_file_inside_the_start_folder_is_kept_untouched(self):
@@ -556,7 +596,7 @@ class Task21Test(Base):
         link = os.path.join(self.top, "linked")
         os.symlink(os.path.join(self.repo, "src"), link)
         self.assertEqual(git_root(link), self.repo)
-        for n in ("task-start", "task-handoff"):
+        for n in ("task-start", "task-handoff", "session-recall"):
             self.write(os.path.join(self.repo, ".claude", "skills", n, "SKILL.md"))
         self.assertNotIn("skills", self.missing(link))
         self.assertEqual(taskprep.allow_file_for(link), os.path.join(self.repo, ".claude", "settings.local.json"))

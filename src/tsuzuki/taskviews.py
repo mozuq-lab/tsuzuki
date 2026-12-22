@@ -4,6 +4,7 @@
 推定（弱）はカードのセッションの一覧にだけ出す。task list は台帳を使わず task.md から作る。
 """
 import calendar
+import fnmatch
 import json
 import os
 import re
@@ -20,6 +21,7 @@ from tsuzuki.now import most_urgent
 from tsuzuki.sources.live import LiveSession
 from tsuzuki.tasklinks import CONFIDENCE_LABELS, RULE_LABELS
 from tsuzuki.taskpins import task_pins
+from tsuzuki.taskversions import SectionDiff, VersionItem, list_versions, long_sections, version_diff
 from tsuzuki.views import SessionRow, place_labels, session_rows
 
 STATUS_LABELS = {"active": "進行中", "waiting": "待ち", "done": "完了"}
@@ -29,6 +31,7 @@ DOC_BUNDLE_LIMIT = 50  # カードの共通の資料とほかの場所の資料�
 EXCERPT_CHARS = 80
 # task.md の updated は分までなので、書いた分の終わり（＋60秒）までを「書く前」とみなす（引き継ぎの依頼を「その後」にしない）
 UPDATED_PRECISION = 60.0
+AFTER_HANDOFF_MANY = 10  # 「引き継ぎ後 N回」を目立たせる回数
 NO_PLACE = "場所なし"
 _TRUSTED = ("confirmed", "strong")
 _KIND_ORDER = ("research", "design", "plan", "response", "notes")
@@ -36,6 +39,7 @@ _KIND_ORDER = ("research", "design", "plan", "response", "notes")
 _REL_LABELS = {"created": "作った", "edited": "直した", "read": "読んだ", "named": "名指し", "task_file": "書いた"}
 _REL_RANK = {"created": 0, "edited": 1, "read": 2, "named": 3, "task_file": 4}
 _PR_NUMBER = re.compile(r"/(\d+)/?$")
+_PULL_NUMBER = re.compile(r"/pull/([0-9]+)")
 _BULLET_PREFIX = re.compile(r"^[-*+]\s+")
 
 
@@ -57,6 +61,7 @@ class TaskRow:
     line2_label: str
     line2: str
     live_label: str = ""  # 結び付いた会話のうち、一番急ぐものの印（now.most_urgent）。動いていなければ空
+    after_handoff: int = 0  # 引き継ぎ（task.md の updated）の後の、結び付いた会話の本人の入力の数
 
 
 @dataclass
@@ -74,6 +79,7 @@ class TaskFileItem:
     mtime: Optional[float] = None  # ファイルの更新時刻と大きさ（見つからなければ None）
     size: Optional[int] = None
     ext: str = ""  # 拡張子（小文字、ドット付き。なければ空）
+    cleanup: bool = False  # 片付け候補（このタスクのフォルダーの、印のないファイルで、名前が cleanup_patterns に合う）
 
 
 class DirStat(NamedTuple):
@@ -122,6 +128,12 @@ class TaskDetail:
     # フォルダーごとの数と更新時刻。キーはタスクのフォルダーからの相対のフォルダー（"a"・"a/b"）
     doc_dirs: Dict[str, DirStat] = field(default_factory=dict)  # folder_files の分（印の分は除く）
     work_dirs: Dict[str, DirStat] = field(default_factory=dict)  # 作業用のファイルの全部（300件で切る前。印の分は除く）の分
+    pr_said: bool = False  # 結び付いた会話で、本人が PR を作ったと言った（番号は分からない）
+    stage_alias: Optional[str] = None  # task.md の stage の行を PR と読み替えたときの、書かれていた値
+    versions: List[VersionItem] = field(default_factory=list)  # task.md の版（新しい順）
+    # 最新の版とその前の版との違い（版、前の版、見出しごとの違い）。版がなければ None
+    version_diff: Optional[Tuple[VersionItem, Optional[VersionItem], List[SectionDiff]]] = None
+    long_sections: List[Tuple[str, int]] = field(default_factory=list)  # 長すぎる欄（名前、字数）
 
 
 # 時刻
@@ -222,13 +234,58 @@ def _pr_urls(conn: sqlite3.Connection, ids: Sequence[str]) -> Dict[str, List[str
     return found
 
 
-def _pr_numbers(urls: Sequence[str]) -> List[str]:
+def _said_sessions(conn: sqlite3.Connection, ids: Sequence[str]) -> Set[str]:
+    """本人の入力で、PR を作ったと言った会話（session_pr_said）。"""
+    found: Set[str] = set()
+    for i in range(0, len(ids), 500):
+        chunk = list(ids[i:i + 500])
+        found.update(r[0] for r in conn.execute("SELECT session_id FROM session_pr_said WHERE session_id IN (%s)"
+                                                % ",".join("?" * len(chunk)), chunk))
+    return found
+
+
+def _pr_number(pr: str) -> Optional[str]:
+    """PR の URL（/pull/<番号> か、末尾の番号）か「#番号」の番号。"""
+    m = _PULL_NUMBER.search(pr) or re.fullmatch(r"#([0-9]+)", pr) or _PR_NUMBER.search(pr)
+    return m.group(1) if m else None
+
+
+def _pr_numbers(prs: Sequence[str]) -> List[str]:
     out: List[str] = []
-    for url in sorted(set(urls)):
-        m = _PR_NUMBER.search(url)
-        if m and m.group(1) not in out:
-            out.append(m.group(1))
+    for pr in sorted(set(prs)):
+        n = _pr_number(pr)
+        if n and n not in out:
+            out.append(n)
     return out
+
+
+def _md_prs(r: sqlite3.Row) -> List[str]:
+    try:
+        found = json.loads(r["prs"] or "[]")
+    except ValueError:
+        return []
+    return [p for p in found if isinstance(p, str)] if isinstance(found, list) else []
+
+
+def merged_prs(urls: Sequence[str], md_prs: Sequence[str], *, repo: Optional[str]) -> List[str]:
+    """記録の PR の URL と task.md の PR を、番号で1つにまとめる（URL を先に）。「#番号」は、リポジトリの origin
+    から GitHub の PR の URL を作れればそれに、作れなければ「#番号」のまま。"""
+    by_number: Dict[str, str] = {}
+    others: List[str] = []
+    for pr in list(urls) + [p for p in md_prs if not p.startswith("#")] + [p for p in md_prs if p.startswith("#")]:
+        n = _pr_number(pr)
+        if n is None:
+            if pr not in others:
+                others.append(pr)
+        elif n not in by_number:
+            by_number[n] = pr
+    base, out = None, []
+    for n, pr in sorted(by_number.items(), key=lambda x: int(x[0])):
+        if pr.startswith("#") and repo:
+            base = base or origin_web_base(repo)
+            pr = "%s/pull/%s" % (base, n) if base else pr
+        out.append(pr)
+    return out + others
 
 
 def _first_line(text: Optional[str], *, strip_bullet: bool) -> str:
@@ -242,9 +299,12 @@ def _first_line(text: Optional[str], *, strip_bullet: bool) -> str:
 
 
 def _task_row(r: sqlite3.Row, sessions: List[sqlite3.Row], prs: List[str], place: Optional[Tuple[int, str]],
-              labels: Dict[int, str], live: Dict[str, LiveSession]) -> TaskRow:
+              labels: Dict[int, str], live: Dict[str, LiveSession], said: bool = False,
+              after_handoff: int = 0) -> TaskRow:
+    """prs は記録の PR の URL と task.md の PR、said は本人の入力で PR を作ったと言った会話があるか。どれかが
+    あれば PR がある（段階が PR より手前なら、PR と出す）。"""
     stage = r["stage"]
-    from_pr = bool(prs) and stage in T.STAGES and T.STAGES.index(stage) < T.STAGES.index("PR")
+    from_pr = (bool(prs) or said) and stage in T.STAGES and T.STAGES.index(stage) < T.STAGES.index("PR")
     if from_pr:
         stage = "PR"
     status = "done" if r["stage"] == "完了" else ("waiting" if r["waiting"] else "active")
@@ -267,7 +327,28 @@ def _task_row(r: sqlite3.Row, sessions: List[sqlite3.Row], prs: List[str], place
         place_label=labels.get(place[0], NO_PLACE) if place else NO_PLACE, last_at=_iso(last) if last else None,
         n_sessions=sum(1 for s in sessions if s["kind"] == "interactive"),
         live=any(s["id"] in live for s in sessions), pr_numbers=_pr_numbers(prs), line2_label=label, line2=line2,
-        live_label=most_urgent(live.get(s["id"]) for s in sessions))
+        live_label=most_urgent(live.get(s["id"]) for s in sessions), after_handoff=after_handoff)
+
+
+def _handoff_reference(r: sqlite3.Row) -> Optional[float]:
+    """引き継ぎを書いた時刻：task.md の updated の分の終わり（＋60秒）。updated がなければ task.md の更新時刻。"""
+    updated = _local_epoch(r["updated"])
+    return updated + UPDATED_PRECISION if updated is not None else (r["md_mtime"] or None)
+
+
+def _prompts_after_handoff(conn: sqlite3.Connection, r: sqlite3.Row, sessions: Sequence[sqlite3.Row]) -> int:
+    """確定・推定（強）で結び付いた会話の本人の入力のうち、引き継ぎを書いた時刻より後のものの数。"""
+    reference = _handoff_reference(r)
+    if reference is None or not sessions:
+        return 0
+    after, n = _iso(reference), 0  # 台帳の時刻（…:SS.sssZ）と文字で比べる
+    # 引き継ぎより前に終わった会話には、後の入力がない（その会話の入力を数えに行かない）
+    ids = [s["id"] for s in sessions if not s["ended_at"] or s["ended_at"] > after]
+    for i in range(0, len(ids), 500):
+        chunk = ids[i:i + 500]
+        n += conn.execute("SELECT COUNT(*) FROM messages WHERE role = 'user' AND ts > ? AND session_id IN (%s)"
+                          % ",".join("?" * len(chunk)), [after] + chunk).fetchone()[0]
+    return n
 
 
 def _places_by_path(conn: sqlite3.Connection, paths: Sequence[str]) -> Dict[str, Tuple[int, str]]:
@@ -285,12 +366,16 @@ def _task_rows(conn: sqlite3.Connection, live: Dict[str, LiveSession],
     where, params = (" WHERE name = ?", (only,)) if only else ("", ())
     tasks = conn.execute("SELECT * FROM tasks" + where, params).fetchall()
     linked = _trusted_sessions(conn, only)
-    prs = _pr_urls(conn, [s["id"] for ss in linked.values() for s in ss])
+    ids = [s["id"] for ss in linked.values() for s in ss]
+    prs, said = _pr_urls(conn, ids), _said_sessions(conn, ids)
     repos = {r["name"]: r["repo_resolved"] or r["repo"] for r in tasks}
     places = _places_by_path(conn, sorted({p for p in repos.values() if p}))
     labels = place_labels(conn, [pid for pid, _ in places.values()])
-    rows = [_task_row(r, linked.get(r["name"], []), [u for s in linked.get(r["name"], []) for u in prs.get(s["id"], [])],
-                      places.get(repos[r["name"]] or ""), labels, live) for r in tasks]
+    rows = [_task_row(r, linked.get(r["name"], []),
+                      [u for s in linked.get(r["name"], []) for u in prs.get(s["id"], [])] + _md_prs(r),
+                      places.get(repos[r["name"]] or ""), labels, live,
+                      said=any(s["id"] in said for s in linked.get(r["name"], [])),
+                      after_handoff=_prompts_after_handoff(conn, r, linked.get(r["name"], []))) for r in tasks]
     rows.sort(key=lambda r: (r.last_at or "", r.name), reverse=True)
     return rows
 
@@ -672,11 +757,36 @@ def task_work_paths(conn: sqlite3.Connection, name: str, *, home: str, exclude_d
     return {item.path for item in docs.folder.work}
 
 
+def is_cleanup_candidate(path: str, task_dir: str, patterns: Sequence[str]) -> bool:
+    """片付け候補の名前か：タスクのフォルダーの中の task.md 以外のファイルで、名前が patterns のどれかに合う
+    （fnmatch の形。大文字と小文字は区別する）。"""
+    name = os.path.basename(path)
+    if not T.within(path, task_dir) or path == task_dir or name.lower() == T.TASK_MD.lower():
+        return False
+    return any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns)
+
+
+def task_cleanup_paths(conn: sqlite3.Connection, name: str, *, home: str, exclude_dirs: Sequence[str],
+                       patterns: Sequence[str], max_depth: int = 6,
+                       doc_extensions: Sequence[str] = tuple(DEFAULT_DOC_EXTENSIONS),
+                       max_files: int = 3000) -> Set[str]:
+    """カードに片付け候補の印が付くファイルの絶対パス（このタスクのフォルダーの資料と作業用のファイルのうち、
+    印（★）のないもの。カードに並べる上限で切る前。読み方はカードと同じ）。台帳にないタスクなら空。"""
+    r = conn.execute("SELECT * FROM tasks WHERE name = ?", (name,)).fetchone()
+    if r is None:
+        return set()
+    docs = _task_docs(conn, r, [], home=home, exclude_dirs=exclude_dirs, max_depth=max_depth, max_files=max_files,
+                      doc_extensions=doc_extensions)
+    pins = set(task_pins(conn, name, r["path"]))
+    return {item.path for item in docs.folder.documents + docs.folder.work
+            if item.path not in pins and is_cleanup_candidate(item.path, r["path"], patterns)}
+
+
 def task_detail(conn: sqlite3.Connection, name: str, *, live: Dict[str, LiveSession], home: str,
                 exclude_dirs: Sequence[str], ticket_template: Optional[str],
                 default_branches: Sequence[str] = ("main", "master", "develop"),
                 max_depth: int = 6, doc_extensions: Sequence[str] = tuple(DEFAULT_DOC_EXTENSIONS),
-                max_files: int = 3000) -> Optional[TaskDetail]:
+                max_files: int = 3000, cleanup_patterns: Sequence[str] = ()) -> Optional[TaskDetail]:
     found = _task_rows(conn, live, only=name)
     if not found:
         return None
@@ -690,12 +800,13 @@ def task_detail(conn: sqlite3.Connection, name: str, *, live: Dict[str, LiveSess
 
     updated = _local_epoch(r["updated"])
     after = _after(conn, interactive[0] if interactive else None, no_here=not sections.get("現在地", "").strip(),
-                   reference=updated + UPDATED_PRECISION if updated is not None else (r["md_mtime"] or None))
+                   reference=_handoff_reference(r))
 
     warnings = []
     if not r["frontmatter_ok"]:
         warnings.append("task.md の見出し情報を読めません")
-    if r["stage_raw"] is not None and r["stage_raw"] not in T.STAGES:
+    alias = r["stage_raw"] if r["stage_raw"] is not None and r["stage_raw"].strip().lower() in T.STAGE_ALIASES else None
+    if r["stage_raw"] is not None and r["stage_raw"] not in T.STAGES and alias is None:
         warnings.append("段階の値を読めません: %s" % r["stage_raw"])
     if not sections.get("現在地", "").strip():
         warnings.append("task.md に現在地がありません")
@@ -704,12 +815,15 @@ def task_detail(conn: sqlite3.Connection, name: str, *, live: Dict[str, LiveSess
     skip = set(default_branches) | {"HEAD"}
     branch = r["branch"] or next((s["branch"] for s in interactive if s["branch"] and s["branch"] not in skip), None)
     urls = _pr_urls(conn, [s["id"] for s in trusted])
-    prs = sorted({u for s in trusted for u in urls.get(s["id"], [])})
+    prs = merged_prs(sorted({u for s in trusted for u in urls.get(s["id"], [])}), _md_prs(r), repo=repo)
+    pr_said = bool(_said_sessions(conn, [s["id"] for s in trusted]))
 
     docs = _task_docs(conn, r, [s["id"] for s in trusted], home=home, exclude_dirs=exclude_dirs, max_depth=max_depth,
                       max_files=max_files, doc_extensions=doc_extensions)
     pinned, work_pinned, docs = _take_pins(conn, name, task_dir, home, docs, doc_extensions)
     folder, shared, other = docs
+    for item in folder.documents + folder.work:
+        item.cleanup = is_cleanup_candidate(item.path, task_dir, cleanup_patterns)
     md_doc = _docs_by_path(conn, [task_md]).get(task_md)
     return TaskDetail(
         row=row, path=task_dir, task_md=task_md, md_mtime=r["md_mtime"], md_size=r["md_size"],
@@ -722,7 +836,8 @@ def task_detail(conn: sqlite3.Connection, name: str, *, live: Dict[str, LiveSess
         other_docs=other[:DOC_BUNDLE_LIMIT], sessions=_sessions_list(conn, name, live),
         repo=repo, shared_total=len(shared), other_total=len(other), work_files=_shown_work(folder.work),
         work_total=len(folder.work) + len(work_pinned), pinned=pinned, work_pinned=work_pinned, doc_dirs=_dir_stats(folder.documents),
-        work_dirs=_dir_stats(folder.work))
+        work_dirs=_dir_stats(folder.work), pr_said=pr_said, stage_alias=alias, versions=list_versions(conn, name),
+        version_diff=version_diff(conn, name), long_sections=long_sections(sections))
 
 
 # tsuzuki task list（台帳を使わない）

@@ -23,19 +23,19 @@ from tests.fixtures import allow_system_tmp
 ROOT = Path(__file__).resolve().parent.parent
 MAKE_DEMO = ROOT / "scripts" / "make_demo.py"
 # 断片の data-action（タスクの操作を含む）。app.js はすべてを受け持つ
-ACTIONS = {"resume", "copy", "conversation", "card", "hit", "children", "orphans", "open-doc", "open-place", "docs",
+ACTIONS = {"resume", "copy", "conversation", "card", "hit", "children", "forks", "orphans", "open-doc", "open-place", "docs",
            "fold", "read-more", "task-stage", "task-waiting", "task-settings", "copy-picked", "task-unlink", "task-conversation",
-           "new-task", "task-open", "task-link", "task-trash", "task-copy-doc", "form-cancel", "ticket-url-edit",
+           "new-task", "task-open", "task-link", "task-trash", "task-file-trash", "doc-conversation", "doc-conversation-start", "task-copy-doc", "form-cancel", "ticket-url-edit",
            "tasks-root-edit", "tasks-readme", "task-prep", "open-task", "dir-toggle", "bundle-more", "task-pin",
            "now-focus", "now-seen", "open-task-file", "find"}
 # URL の # に残す状態の鍵（qdays・role・order は検索の期間・発言者・並び順。task と status はタスクの選択と状況）
-HASH_KEYS = ["v", "p", "s", "q", "i", "t", "c", "d", "k", "days", "h", "qdays", "role", "order", "task", "status",
-             "cq", "f"]
+HASH_KEYS = ["v", "p", "s", "q", "i", "t", "c", "d", "k", "days", "h", "fk", "qdays", "role", "order", "task",
+             "status", "cq", "f"]
 # 断片（ui_render）が使う class。見た目はすべて app.css に置く
 FRAGMENT_CLASSES = (
     "a", "after", "b", "back", "badge", "body", "btn", "btns", "card", "child", "children", "col", "cols", "conv",
     "conv-more", "conv-q", "dh",
-    "doc", "doc-view", "docframe", "empty", "ev", "excerpt", "folder", "foot", "go", "gone", "head", "headless", "hist",
+    "doc", "doc-view", "docframe", "empty", "ev", "excerpt", "folder", "fork-src", "forks", "foot", "go", "gone", "head", "headless", "hist",
     "hits", "k", "kids", "kind", "kv", "lab", "link", "listhead", "listnote", "live", "m", "md", "meta", "more",
     "moved", "nav", "none", "notice", "on", "other", "p", "path", "ph", "place", "place-ov", "pri", "pt", "r", "recap",
     "rel", "reply", "reply-copy", "row", "sec", "t", "tiny", "tl", "tli", "tool", "tools", "turn", "ty", "u", "v", "via", "w", "who",
@@ -304,7 +304,8 @@ class UiAssetsTest(unittest.TestCase):
         selectable = _function(js, "isSelectable")
         self.assertIn("SESSION_ID.test(", selectable)
         self.assertIn("NUMBER.test(", selectable)
-        self.assertIn(".filter(isSelectable)", _function(js, "selectableRows"))
+        self.assertIn("isSelectable(row)", _function(js, "selectableRows"))
+        self.assertIn('!row.closest("[hidden]")', _function(js, "selectableRows"))  # 畳んだ分岐元は選ばない
         self.assertIn("isSelectable(row)", _function(js, "rowChanges"))
         self.assertIn("rowChanges(row)", _function(js, "selectRow"))
         # 自動選択は、状態が変わるときだけ描画し直す
@@ -485,7 +486,7 @@ class TaskViewAssetsTest(unittest.TestCase):
         normalize = _function(js, "normalize")
         # v がない # （選んだセッション・資料、検索の語、一覧の期間・ヘッドレス）は、これまでどおり
         # セッションの表示で開く（days と h だけの # も）
-        self.assertIn('if (!VIEWS.includes(st.v)) st.v = !st.task && (st.s || st.d || st.q || st.days || st.h) ? '
+        self.assertIn('if (!VIEWS.includes(st.v)) st.v = !st.task && (st.s || st.d || st.q || st.days || st.h || st.fk) ? '
                       '"sessions" : DEFAULT_VIEW;', normalize)
         # days と h は、既定の値を入れる前の # の値で見る
         self.assertLess(normalize.index("if (!VIEWS.includes(st.v))"), normalize.index("st.days = DAY_CHOICES"))

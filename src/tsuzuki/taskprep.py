@@ -2,7 +2,7 @@
 スキル・書き込みの許可を置く。
 
 Tsuzuki が書く場所の例外の1つで、ボタンを押されたときだけ、次の物だけを書く（既にあるものは消さず、変えない）：
-CLAUDE.local.md（末尾に足す）、.claude/skills/task-start・task-handoff の SKILL.md（なければ作る）、
+CLAUDE.local.md（末尾に足す）、.claude/skills/task-start・task-handoff・session-recall の SKILL.md（なければ作る）、
 .claude/settings.local.json の permissions.additionalDirectories（Git のリポジトリならその根。足す）。
 Claude Code の設定ディレクトリの中には書かない。
 """
@@ -15,8 +15,8 @@ from typing import List, Optional, Tuple
 from tsuzuki.doctor import TASK_SKILLS, _additional_dirs_ok, _claude_md_ok
 from tsuzuki.documents import should_scan_place
 from tsuzuki.pathguard import is_inside
-from tsuzuki.export import (RULE_HEADING, TEMPLATES, WORK_FILES_HEADING, WORK_FILES_MARK, readme_is_current,
-                            template_text)
+from tsuzuki.export import (README_HEADINGS, RULE_HEADING, SKILL_MARKS, TEMPLATES, WORK_FILES_MARK, readme_missing,
+                            readme_section, template_text)
 from tsuzuki.privacy import os_error_text
 from tsuzuki.taskstart import git_root
 
@@ -39,6 +39,8 @@ class Prep:
     allow_file: str
     broad: bool = False
     stale: Tuple[str, ...] = ()
+    readme_missing: Tuple[str, ...] = ()  # 古い README にない目印の見出し（export.README_HEADINGS の順）
+    stale_skills: Tuple[str, ...] = ()  # 目印（export.SKILL_MARKS）のない、古いスキルの SKILL.md のパス
 
 
 def _chain(start: str, stop: Optional[str] = None) -> List[str]:
@@ -88,10 +90,13 @@ def check(start: str, tasks_root: str, *, home: str, claude_dir: str) -> Prep:
     claude = Path(claude_dir)
     missing, stale = [], []
     readme = str(root / "README.md")
+    absent: Tuple[str, ...] = ()
     if not os.path.isfile(readme):  # os.path は読めない場所でも False を返す（Path.is_file は上げる）
         missing.append(README)
-    elif not readme_is_current(_text_or(readme, WORK_FILES_HEADING)):
-        stale.append(README)
+    else:
+        absent = readme_missing(_text_or(readme, "\n".join(README_HEADINGS)))
+        if absent:
+            stale.append(README)
     rule_files = [claude / "CLAUDE.md"]
     for d in _all_parents(start):
         rule_files += [Path(d) / "CLAUDE.md", Path(d) / RULE_FILE, Path(d) / ".claude" / "CLAUDE.md"]
@@ -101,14 +106,22 @@ def check(start: str, tasks_root: str, *, home: str, claude_dir: str) -> Prep:
         stale.append(RULE)
     skill_dirs = [claude / "skills"] + [Path(d) / ".claude" / "skills" for d in _chain(os.path.realpath(start),
                                                                          git_root(start))]
+    old_skills = []  # type: List[str]
     if not all(any(os.path.isfile(str(d / n / "SKILL.md")) for d in skill_dirs) for n in TASK_SKILLS):
         missing.append(SKILLS)
+    else:
+        # 置いてあるスキルのうち、今の手順の目印（SKILL_MARKS）のないもの（上書きはしない。消してから置き直してもらう）
+        old_skills = [str(d / n / "SKILL.md") for n in TASK_SKILLS for d in skill_dirs
+                      if os.path.isfile(str(d / n / "SKILL.md"))
+                      and SKILL_MARKS[n] not in _text_or(str(d / n / "SKILL.md"), SKILL_MARKS[n])]
+        if old_skills:
+            stale.append(SKILLS)
     allow_file = allow_file_for(start)
     inside = root == Path(start) or os.path.normpath(str(root)).startswith(os.path.normpath(start).rstrip("/") + "/")
     if not inside and not any(_additional_dirs_ok(f, root, home) for f in (
             Path(allow_file), Path(start) / ".claude" / "settings.json", claude / "settings.json")):
         missing.append(ALLOW)
-    return Prep(tuple(missing), allow_file, stale=tuple(stale))
+    return Prep(tuple(missing), allow_file, stale=tuple(stale), readme_missing=absent, stale_skills=tuple(old_skills))
 
 
 def _text_or(path: str, unreadable: str) -> str:
@@ -251,9 +264,10 @@ def add_rule_line(start: str, line: str, *, claude_dir: Optional[str] = None) ->
     return path
 
 
-def append_readme_section(tasks_root: str, section: str, *, claude_dir: Optional[str] = None) -> str:
-    """置き場所の README.md の末尾に、雛形の作業用のファイルの節（section）を足す。前からある文は変えない。
-    README.md がないとき、もう節があるとき、リンクや Claude Code の設定ディレクトリの中のときは書かずに断る。"""
+def append_readme_section(tasks_root: str, tasks_root_display: str, *, claude_dir: Optional[str] = None) -> str:
+    """置き場所の README.md の末尾に、雛形の節のうち README にないもの（export.readme_missing）を足す。前からある
+    文は変えない。README.md がないとき、もう全部の節があるとき、リンクや Claude Code の設定ディレクトリの中の
+    ときは書かずに断る。"""
     path = os.path.join(os.path.abspath(tasks_root), "README.md")
     _refuse(tasks_root, claude_dir)
     _refuse(path, claude_dir)
@@ -261,9 +275,10 @@ def append_readme_section(tasks_root: str, section: str, *, claude_dir: Optional
         raise TaskPrepError("README.md がありません: %s" % path)
 
     def build(old: bytes) -> bytes:
-        if readme_is_current(old.decode("utf-8", errors="replace")):
-            raise TaskPrepError("README.md にはもう作業用のファイルの節があります")
-        return _with_rule(old, section)
+        missing = readme_missing(old.decode("utf-8", errors="replace"))
+        if not missing:
+            raise TaskPrepError("README.md にはもう足す節がありません")
+        return _with_rule(old, readme_section(tasks_root_display=tasks_root_display, headings=missing))
 
     _replace_existing(path, build)
     return path
@@ -276,7 +291,7 @@ def _template(rel: str, tasks_root_display: str) -> str:
 
 def place_skills(start: str, *, tasks_root_display: str, claude_dir: Optional[str] = None
                  ) -> Tuple[str, List[str], List[str]]:
-    """start の .claude/skills に task-start・task-handoff を置く。(skills のフォルダー, 置いた名前, 前からあって
+    """start の .claude/skills に task-start・task-handoff・session-recall を置く（ないものだけ）。(skills のフォルダー, 置いた名前, 前からあって
     残した名前)。"""
     _need_dir(start, claude_dir)
     skills = os.path.join(start, ".claude", "skills")

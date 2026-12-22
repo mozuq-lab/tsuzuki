@@ -4,7 +4,7 @@ import unittest
 
 from tsuzuki.tasks import (
     created_from_name, discover_tasks, format_former_names, is_task_dir_name, list_task_files, no_waiting,
-    parse_task_md, ref_paths, stage_label, task_doc_kind, task_title, ticket_numbers, ticket_pieces)
+    parse_task_md, ref_paths, says_pr_made, stage_label, task_doc_kind, task_title, ticket_numbers, ticket_pieces)
 
 SAMPLE = (
     "---\n"
@@ -61,6 +61,27 @@ class ParseTest(unittest.TestCase):
         self.assertEqual((tf.stage, tf.stage_raw), ("チケット", "実装中"))
         tf = parse_task_md("---\ntitle: x\n---\n")
         self.assertEqual((tf.stage, tf.stage_raw), ("チケット", None))
+
+    def test_review_words_are_read_as_pr(self):
+        for raw in ("レビュー", "レビュー待ち", "review", "Review"):
+            tf = parse_task_md("---\nstage: %s\n---\n" % raw)
+            self.assertEqual((tf.stage, tf.stage_raw, tf.stage_alias), ("PR", raw, raw))
+        self.assertIsNone(parse_task_md("---\nstage: PR\n---\n").stage_alias)
+
+    def test_prs_from_the_pr_line_and_the_body(self):
+        tf = parse_task_md(
+            "---\npr: \"#12, https://github.com/o/r/pull/34、56, 何か\"\n---\n# 題\n\n## 現在地\n"
+            "- https://github.com/o/r/pull/12 を出した\n- /pull/78 と /pull/34 も\n")
+        self.assertEqual(tf.prs, ["https://github.com/o/r/pull/12", "https://github.com/o/r/pull/34", "#56", "#78"])
+        self.assertEqual(parse_task_md("# 題\n").prs, [])
+
+    def test_says_pr_made(self):
+        for text in ("PRを作成しました", "PR を出した", "pr作って", "プルリクを上げました", "プルリクエストを作りました",
+                     "PRが出しにくい", "PRと作成", "PR\u3000上げます"):
+            self.assertTrue(says_pr_made(text), text)
+        for text in ("仕上げてください", "見出しを直す", "PRの見出し", "PRを仕上げる", "APR作成", "PRのレビュー",
+                     "PRは出さない", "PRを見て", ""):
+            self.assertFalse(says_pr_made(text), text)
 
     def test_unclosed_and_missing_frontmatter(self):
         tf = parse_task_md("---\ntitle: x\n# 題\n## 次の一手\nやる\n")

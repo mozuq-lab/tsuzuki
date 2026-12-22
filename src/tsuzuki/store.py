@@ -4,7 +4,7 @@ import sqlite3
 from pathlib import Path
 from typing import List, Optional
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 LEDGER_FILENAME = "ledger.db"
 
 _TABLES = """
@@ -57,6 +57,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   sections TEXT NOT NULL DEFAULT '{}',
   refs TEXT NOT NULL DEFAULT '[]',
   former TEXT NOT NULL DEFAULT '[]',
+  prs TEXT NOT NULL DEFAULT '[]',
   md_mtime REAL NOT NULL DEFAULT 0, md_size INTEGER NOT NULL DEFAULT 0,
   files_mtime REAL NOT NULL DEFAULT 0
 );
@@ -85,7 +86,35 @@ CREATE INDEX IF NOT EXISTS history_prompts_ts ON history_prompts(ts);
 _ADDED_COLUMNS = [
     ("sessions", "pending_commands", "TEXT"),  # 版2：応答を待っているスラッシュコマンド（JSON）
     ("tasks", "former", "TEXT NOT NULL DEFAULT '[]'"),  # 版4：前のフォルダー名（JSON）
+    ("tasks", "prs", "TEXT NOT NULL DEFAULT '[]'"),  # 版6：task.md の pr の行と本文から拾った PR（JSON）
 ]
+# 版6から足した表とビュー。版を見て早く戻る前に、開くたびに流す（版6の台帳にも、後から足した物ができる）。
+# すでにある物への CREATE … IF NOT EXISTS は書き込みの鍵を取らないので、更新の書き込みの途中でも待たない
+_ADDED_OBJECTS = """
+CREATE TABLE IF NOT EXISTS session_pr_said (session_id TEXT PRIMARY KEY, ts TEXT);
+CREATE TABLE IF NOT EXISTS task_md_versions (id INTEGER PRIMARY KEY, task TEXT NOT NULL, saved_at TEXT NOT NULL,
+  md_mtime REAL NOT NULL DEFAULT 0, text TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS task_md_versions_task ON task_md_versions(task, id);
+CREATE VIEW IF NOT EXISTS recall_sessions AS
+  SELECT s.id, s.kind, COALESCE(NULLIF(s.custom_title, ''), NULLIF(s.agent_name, ''), NULLIF(s.ai_title, ''),
+           s.first_prompt) AS title,
+         p.display AS place, s.cwd, s.branch, s.started_at, s.ended_at, s.n_prompts, s.recap, s.first_prompt,
+         s.last_prompt, s.transcript_exists,
+         (SELECT group_concat(ts.task, ',') FROM task_sessions ts
+           WHERE ts.session_id = s.id AND ts.confidence IN ('confirmed', 'strong')) AS tasks
+  FROM sessions s LEFT JOIN places p ON p.id = s.place_id WHERE s.kind != 'empty';
+CREATE VIEW IF NOT EXISTS recall_turns AS
+  SELECT m.id, m.session_id, m.turn, m.ts, m.role, m.text
+  FROM messages m;
+CREATE VIEW IF NOT EXISTS recall_tasks AS
+  SELECT t.name, t.title, t.stage, t.waiting, t.ticket, t.branch, t.path, t.path || '/task.md' AS task_md, t.updated,
+         json_extract(t.sections, '$."現在地"') AS now, json_extract(t.sections, '$."次の一手"') AS next
+  FROM tasks t;
+"""
+# 過去の会話を探すスキル（session-recall）が読む、読むだけのビュー（recall_*）。スキルは sqlite3 -readonly で
+# これらと messages_fts だけを読む。列を変えるときは、スキルの SQL（templates/skills/session-recall）も変える
+# 版6に上げたときに付ける印。次の更新が、台帳の本人の入力から PR の発言（session_pr_said）を拾い直す（indexer）
+RESCAN_PR_SAID_KEY = "rescan_pr_said"
 # 版を上げたときに付ける印。次の更新が、記録の残っているセッションを新しい読み方で読み直す（indexer）
 REREAD_KEY = "reread_transcripts"
 
@@ -156,9 +185,17 @@ def _schema_current(conn: sqlite3.Connection) -> bool:
     return get_meta(conn, "fts") == "trigram" or not has_trigram(conn)
 
 
+def _ensure_added_objects(conn: sqlite3.Connection) -> None:
+    for stmt in _ADDED_OBJECTS.split(";\n"):
+        if stmt.strip():
+            conn.execute(stmt)
+
+
 def ensure_schema(conn: sqlite3.Connection) -> None:
-    """表と索引を作る。すでに今の版なら何も書かない（読み手が、更新の書き込みの終わりを待たずに済むように）。"""
+    """表と索引を作る。すでに今の版なら、版6から足した物（すでにあれば何も書かない）のほかは何もしない
+    （読み手が、更新の書き込みの終わりを待たずに済むように）。"""
     if _schema_current(conn):
+        _ensure_added_objects(conn)
         return
     has_meta = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").fetchone()
     old_version = get_meta(conn, "schema_version") if has_meta else None
@@ -169,13 +206,18 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
         for table, column, decl in _ADDED_COLUMNS:
             if column not in {r[1] for r in conn.execute("PRAGMA table_info(%s)" % table)}:
                 conn.execute("ALTER TABLE %s ADD COLUMN %s %s" % (table, column, decl))
+        _ensure_added_objects(conn)
         trigram = has_trigram(conn)
         if trigram:
             for name, table, rowid, cols in _FTS:
                 _create_fts(conn, name, table, rowid, cols)
-        # 版2から版5は表と列を足すだけ（タスクの置き場所は新しい機能なので、読み直す記録はない）
-        if old_version is not None and old_version not in (str(SCHEMA_VERSION), "4", "3", "2"):
+        # 版2から版6は表と列を足すだけ（タスクの置き場所は新しい機能なので、読み直す記録はない）
+        if old_version is not None and old_version not in (str(SCHEMA_VERSION), "5", "4", "3", "2"):
             set_meta(conn, REREAD_KEY, "1")
+        if old_version is not None and old_version != str(SCHEMA_VERSION):
+            set_meta(conn, RESCAN_PR_SAID_KEY, "1")
+            # task.md を読み直させる（版6で読むようになった pr の行・本文の PR・段階の言い換え）
+            conn.execute("UPDATE tasks SET md_mtime = 0")
         set_meta(conn, "schema_version", str(SCHEMA_VERSION))
         set_meta(conn, "fts", "trigram" if trigram else "none")
 

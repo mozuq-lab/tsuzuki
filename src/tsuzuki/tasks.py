@@ -13,6 +13,8 @@ TASK_MD = "task.md"
 SHARED_DIR = "shared"
 
 _STAGE_LABELS = {"実装": "実装・テスト"}
+# stage の行に書かれやすい、7つの段階にない言葉のうち、PR と読むもの（小文字にして比べる）
+STAGE_ALIASES = {"レビュー": "PR", "レビュー待ち": "PR", "review": "PR"}
 _KIND_BY_WORD = {"research": "research", "design": "design", "plan": "plan",
                  "review": "response", "notes": "notes"}
 
@@ -26,6 +28,13 @@ _AT = re.compile(r"@(\S+)")
 _BULLET = re.compile(r"^\s*[-*+]\s+(\S+)")
 _DATE_PREFIX = re.compile(r"^(\d{4}-\d{2}-\d{2})(?:-|$)")
 _KIND_WORD = re.compile(r"^([A-Za-z]+)[-_]")
+# task.md の本文の PR の URL（/pull/<番号>）
+_PULL = re.compile(r"/pull/([0-9]+)(?![0-9])")
+# pr の行の1つ分：URL、#番号、番号だけ
+_PR_PIECE = re.compile(r"#?([0-9]+)")
+# 本人の入力の「PR を作った」：PR・プルリク（エスト）の直後に、を・が・と・空白だけを挟んで、作成・作り・作っ・出し・
+# 上げが続く。英字の直後の PR（APR など）は当てない。「仕上げ」「見出し」は PR の直後に来ないので当たらない
+_PR_MADE = re.compile(r"(?<![A-Za-z])(?:PR|プルリク(?:エスト)?)[をがと\s]*(?:作成|作り|作っ|出し|上げ)", re.IGNORECASE)
 
 
 @dataclass
@@ -44,6 +53,8 @@ class TaskFile:
     sections: Dict[str, str] = field(default_factory=dict)
     frontmatter_ok: bool = False
     former_names: List[str] = field(default_factory=list)  # 前のフォルダー名（古い順）
+    stage_alias: Optional[str] = None  # stage の行を STAGE_ALIASES で読み替えたときの、書かれていた値
+    prs: List[str] = field(default_factory=list)  # pr の行と本文から拾った PR（URL か「#番号」。番号の重なりは除く）
 
 
 def parse_former_names(value: Optional[str]) -> List[str]:
@@ -109,6 +120,8 @@ def parse_task_md(text: str) -> TaskFile:
             tf.stage_raw = raw
             if raw in STAGES:
                 tf.stage = raw
+            elif raw.strip().lower() in STAGE_ALIASES:
+                tf.stage, tf.stage_alias = STAGE_ALIASES[raw.strip().lower()], raw
     current: Optional[str] = None
     buf: List[str] = []
     fence: Optional[str] = None  # 開いているコードの囲みの印。中の # の行は見出しではない
@@ -141,7 +154,34 @@ def parse_task_md(text: str) -> TaskFile:
         if current is not None:
             buf.append(line)
     flush()
+    tf.prs = task_md_prs(meta.get("pr") if meta is not None else None, body)
     return tf
+
+
+def task_md_prs(value: Optional[str], body: Sequence[str]) -> List[str]:
+    """pr の行（`, ` か `、` で区切る。URL・#番号・番号）と、本文の /pull/<番号> の PR。URL はそのまま、番号は
+    「#番号」にする。同じ番号は最初の1つだけ（URL と #番号が両方あれば URL）。"""
+    found: List[Tuple[str, str]] = []  # (番号, 出す形)
+    for piece in re.split(r"[,、]", value or ""):
+        piece = piece.strip()
+        m = _PULL.search(piece) if "://" in piece else _PR_PIECE.fullmatch(piece)
+        if m:
+            found.append((m.group(1), piece if "://" in piece else "#" + m.group(1)))
+    for line in body:
+        for m in re.finditer(r"https?://\S*?/pull/[0-9]+(?![0-9])", line):
+            found.append((_PULL.search(m.group(0)).group(1), m.group(0)))
+        for m in _PULL.finditer(line):
+            found.append((m.group(1), "#" + m.group(1)))
+    out: Dict[str, str] = {}
+    for number, shown in found:
+        if number not in out or (out[number].startswith("#") and not shown.startswith("#")):
+            out[number] = shown
+    return list(out.values())
+
+
+def says_pr_made(text: str) -> bool:
+    """本人の入力が、PR を作った・出した（作って・出して、の依頼も）と言っているか。"""
+    return bool(_PR_MADE.search(text or ""))
 
 
 def at_reference(path: str) -> str:

@@ -15,6 +15,7 @@ TEMPLATES: Tuple[Tuple[str, str], ...] = (
     ("templates/claude-md-snippet.md", "CLAUDE.md-snippet.md"),
     ("templates/skills/task-start/SKILL.md", "skills/task-start/SKILL.md"),
     ("templates/skills/task-handoff/SKILL.md", "skills/task-handoff/SKILL.md"),
+    ("templates/skills/session-recall/SKILL.md", "skills/session-recall/SKILL.md"),
 )
 TASKS_ROOT_IN_TEMPLATES = "~/tasks"  # 雛形の中のタスクの置き場所。書き出すときに設定の置き場所に置き換える
 _SNIPPET = "CLAUDE.md-snippet.md"
@@ -24,8 +25,15 @@ _SNIPPET_TEMPLATE = "templates/claude-md-snippet.md"
 
 # 置いた決まりが今の雛形に追いついているかの目印。決まりを変えたときは、そのときの目印を足す
 WORK_FILES_HEADING = "## 作業用のファイル"  # README の目印（この見出しの行）
+HANDOFF_HEADING = "## 引き継ぎを書くとき"  # README の目印（この見出しの行）
+# README の目印の見出し（雛形に出てくる順）。どれかがない README は古いとし、ない節だけを末尾に足す
+README_HEADINGS: Tuple[str, ...] = (WORK_FILES_HEADING, HANDOFF_HEADING)
 WORK_FILES_MARK = "作業用のファイル"  # 決まりの文の目印（この語）
 RULE_HEADING = "## タスクと資料"  # 決まりの文の見出し
+SKILLS_MARK = "session-tasks.json"  # task-start・task-handoff の目印（この会話のタスクを引く手順の語）
+RECALL_MARK = "recall_turns"  # session-recall の目印（台帳のビューを読む手順の語）
+# スキルごとの目印。置いてあるスキルにこの語がなければ古いとする
+SKILL_MARKS = {"task-start": SKILLS_MARK, "task-handoff": SKILLS_MARK, "session-recall": RECALL_MARK}
 
 
 def display_path(path: Path, home: str) -> str:
@@ -44,19 +52,30 @@ def template_text(name: str, *, tasks_root_display: str) -> str:
     return data.decode("utf-8").replace(TASKS_ROOT_IN_TEMPLATES, tasks_root_display)
 
 
+def readme_missing(text: str) -> Tuple[str, ...]:
+    """README にない目印の見出し（README_HEADINGS の順）。見出しは、前後の空白を除いた行で比べる。"""
+    lines = {line.strip() for line in text.splitlines()}
+    return tuple(h for h in README_HEADINGS if h not in lines)
+
+
 def readme_is_current(text: str) -> bool:
-    """README に、作業用のファイルの節の見出し（前後の空白を除いた行が WORK_FILES_HEADING）があるか。"""
-    return any(line.strip() == WORK_FILES_HEADING for line in text.splitlines())
+    """README に、目印の見出し（README_HEADINGS）がすべてあるか。"""
+    return not readme_missing(text)
 
 
-def readme_section(*, tasks_root_display: str) -> str:
-    """README の雛形の、作業用のファイルの節（見出しの行から最後まで）。古い README の末尾に足す分。"""
+def readme_section(*, tasks_root_display: str, headings: Tuple[str, ...] = README_HEADINGS) -> str:
+    """README の雛形の、headings の節（見出しの行から次の ## の見出しの前まで）を雛形の順につなげたもの。
+    古い README の末尾に足す分。節の間は空行1つ。"""
     text = template_text(_README_TEMPLATE, tasks_root_display=tasks_root_display)
     lines = text.splitlines(keepends=True)
-    for i, line in enumerate(lines):
-        if line.strip() == WORK_FILES_HEADING:
-            return "".join(lines[i:])
-    raise ValueError("README の雛形に %s の節がありません" % WORK_FILES_HEADING)
+    parts = []
+    for heading in headings:
+        start = next((i for i, line in enumerate(lines) if line.strip() == heading), None)
+        if start is None:
+            raise ValueError("README の雛形に %s の節がありません" % heading)
+        end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
+        parts.append("".join(lines[start:end]).rstrip("\n") + "\n")
+    return "\n".join(parts)
 
 
 def rule_line(*, tasks_root_display: str) -> str:

@@ -13,7 +13,7 @@ from tsuzuki.sources.transcript import (
     Recap, Relocated, Title, ToolResult, ToolUse, UserPrompt, extract_events, iter_lines, record_type, tool_summary,
 )
 from tsuzuki.store import get_meta, set_meta
-from tsuzuki.tasks import within
+from tsuzuki.tasks import says_pr_made, within
 
 UUID_RE = re.compile(r"(?<![0-9a-f])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-f])")
 
@@ -33,7 +33,7 @@ _DOC_RELS = {"Write": "created", "Edit": "edited", "MultiEdit": "edited", "Noteb
 _AGENT_TOOLS = ("Agent", "Task")
 _TITLE_COLUMNS = {"custom": "custom_title", "agent": "agent_name", "ai": "ai_title"}
 # 頭から読み直すときに消す、セッションごとの表
-_SESSION_TABLES = ("messages", "digests", "doc_links", "mentions", "session_prs", "derived_from")
+_SESSION_TABLES = ("messages", "digests", "doc_links", "mentions", "session_prs", "session_pr_said", "derived_from")
 
 
 @dataclass
@@ -385,6 +385,8 @@ class _Reader:
         r.first_prompt = r.first_prompt or shown[:PROMPT_CHARS]
         r.last_prompt = shown[:PROMPT_CHARS]
         self._message(e.ts, "user", e.text)
+        if says_pr_made(e.text):  # 会話ごとに最初の1回だけを残す
+            self.conn.execute("INSERT OR IGNORE INTO session_pr_said(session_id, ts) VALUES (?, ?)", (self.sid, e.ts))
         for path in find_doc_paths(e.text, r.cwd, self.ctx.home, self.ctx.exts):
             self._link(path, "named", e.ts, r.n_prompts)
 

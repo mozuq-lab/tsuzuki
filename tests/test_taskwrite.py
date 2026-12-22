@@ -11,9 +11,9 @@ from unittest import mock
 from tsuzuki.privacy import PRIVACY_HINT, WRITE_HINT
 from tsuzuki.tasks import parse_task_md
 from tsuzuki import taskwrite
-from tsuzuki.taskwrite import (ALREADY_IN_TASK, BAD_SECTION_LINE, CANNOT_COPY, NOT_A_COPY_TARGET, NOT_A_FILE, CANNOT_TRASH, CHANGED, NO_TRASH, NOT_A_TASK_FOLDER, TaskWriteError, create_task,
+from tsuzuki.taskwrite import (ALREADY_IN_TASK, BAD_SECTION_LINE, CANNOT_COPY, NOT_A_COPY_TARGET, NOT_A_FILE, CANNOT_TRASH, CHANGED, NO_TRASH, NOT_A_TASK_FILE, NOT_A_TASK_FOLDER, TaskWriteError, create_task,
                               find_trash, normalize_short_name, normalize_ticket, render_task_md, section_text,
-                              set_fields, set_waiting, trash_task, BAD_WORKSPACE, normalize_workspace,
+                              set_fields, set_waiting, trash_task, trash_task_file, BAD_WORKSPACE, normalize_workspace,
                               replace_heading, update_settings, copy_into_task, place_tasks_readme,
                               rename_task, renamed_folder_name, short_name_of, NOT_A_RENAME_TARGET)
 from tests.fixtures import allow_system_tmp, run_cli
@@ -807,6 +807,48 @@ class TrashTest(_TmpCase):
                 self.trash_it()
         self.assertEqual(str(caught.exception), CANNOT_TRASH % "Operation not permitted")
         self.assertTrue(self.folder.is_dir())
+
+    def test_trash_one_file(self):
+        # タスクのフォルダーの中の1つのファイルだけをゴミ箱へ。名前が重なれば、フォルダーと同じく時刻を足す
+        inner = self.folder / "sub"
+        inner.mkdir()
+        (inner / "a.md").write_text("下のメモ\n", encoding="utf-8")
+        moved = trash_task_file(str(self.folder / "a.md"), str(self.folder), self.root, home=self.home,
+                                trash_dir=str(self.trash))
+        self.assertEqual(moved, str(self.trash / "a.md"))
+        now = datetime(2026, 11, 24, 9, 5, 7)
+        moved = trash_task_file(str(inner / "a.md"), str(self.folder), self.root, home=self.home,
+                                trash_dir=str(self.trash), now=now)
+        self.assertEqual(moved, str(self.trash / "a.md 09.05.07"))
+        self.assertEqual((self.trash / "a.md").read_text(encoding="utf-8"), "メモ\n")
+        self.assertTrue((self.folder / "task.md").is_file())
+        self.assertTrue(inner.is_dir())
+
+    def test_trash_one_file_refusals(self):
+        # task.md・リンク・フォルダー・フォルダーの外（リンクの先も）・ないファイルは動かさない
+        outside = self.base / "outside.txt"
+        outside.write_text("外\n", encoding="utf-8")
+        (self.folder / "link.txt").symlink_to(outside)
+        (self.folder / "sub").mkdir()
+        (self.folder / "sub-link").symlink_to(self.base)
+        if not (self.folder / "Task.MD").exists():  # 大文字と小文字を区別しないディスクでは task.md と同じ
+            (self.folder / "Task.MD").write_text("x\n", encoding="utf-8")
+        for target in (self.folder / "task.md", self.folder / "Task.MD", self.folder / "link.txt",
+                       self.folder / "sub", outside, self.folder / "sub-link" / "outside.txt",
+                       self.folder / "none.bak"):
+            with self.subTest(target=str(target)):
+                with self.assertRaises(TaskWriteError) as caught:
+                    trash_task_file(str(target), str(self.folder), self.root, home=self.home,
+                                    trash_dir=str(self.trash))
+                self.assertTrue(str(caught.exception).startswith(NOT_A_TASK_FILE.split("%")[0]))
+        with self.assertRaises(TaskWriteError):
+            trash_task_file(str(self.folder / "a.md"), str(self.root / "shared"), self.root, home=self.home,
+                            trash_dir=str(self.trash))
+        with self.assertRaises(TaskWriteError):
+            trash_task_file(str(self.folder / "a.md"), str(self.folder), self.root, home=self.home,
+                            trash_dir=str(self.trash), claude_dir=self.base)
+        self.assertEqual(os.listdir(str(self.trash)), [])
+        self.assertTrue(outside.is_file())
 
     def test_find_trash_on_the_home_disk(self):
         home = self.base / "home"

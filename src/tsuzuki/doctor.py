@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Optional, Set
 
 from tsuzuki import __version__
 from tsuzuki.config import Config, ConfigError, resolve_tasks_root
-from tsuzuki.export import WORK_FILES_HEADING, WORK_FILES_MARK, display_path, readme_is_current, rule_line
+from tsuzuki.export import README_HEADINGS, SKILL_MARKS, WORK_FILES_MARK, display_path, readme_missing, rule_line
 from tsuzuki.indexer import discover_transcripts
 from tsuzuki.sources.transcript import iter_lines, record_type
 from tsuzuki.store import LEDGER_FILENAME, get_meta, has_trigram, open_ledger
@@ -24,7 +24,7 @@ MIN_SQLITE = (3, 34, 0)  # trigram に必要
 CLAUDE_TIMEOUT_SECONDS = 10
 HOOK_RECENT_DAYS = 7
 LINEAGE_FILENAME = "lineage.jsonl"
-TASK_SKILLS = ("task-start", "task-handoff")
+TASK_SKILLS = ("task-start", "task-handoff", "session-recall")
 
 
 @dataclass
@@ -34,8 +34,10 @@ class Check:
     detail: str
 
 
-def hook_configured(settings_path: Path) -> bool:
-    """hooks.SessionStart のどれかの command が tsuzuki の hook session-start か。読めなければ False。"""
+def hook_command(settings_path: Path) -> Optional[str]:
+    """hooks.SessionStart のうち、tsuzuki の hook session-start の command（--task-context を付けたものを先に）。
+    なければ・読めなければ None。"""
+    found = []  # type: List[str]
     try:
         data = json.loads(Path(settings_path).read_text(encoding="utf-8"))
         groups = data["hooks"]["SessionStart"]
@@ -43,10 +45,19 @@ def hook_configured(settings_path: Path) -> bool:
             for hook in group.get("hooks", []):
                 command = hook.get("command")
                 if isinstance(command, str) and "tsuzuki" in command and "hook session-start" in command:
-                    return True
+                    found.append(command)
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return False
-    return False
+        return None
+    found.sort(key=lambda c: TASK_CONTEXT_FLAG not in c)
+    return found[0] if found else None
+
+
+def hook_configured(settings_path: Path) -> bool:
+    """hooks.SessionStart のどれかの command が tsuzuki の hook session-start か。読めなければ False。"""
+    return hook_command(settings_path) is not None
+
+
+TASK_CONTEXT_FLAG = "--task-context"
 
 
 def _parse_ts(value: object) -> Optional[datetime]:
@@ -97,11 +108,15 @@ def _claude_command_check(runner) -> Check:
 
 def _hook_check(claude_dir: Path, ledger_dir: Path, now) -> Check:
     name = "フック"
-    if not hook_configured(claude_dir / "settings.json"):
+    command = hook_command(claude_dir / "settings.json")
+    if command is None:
         return Check(name, "ok", "未設定（任意）")
     last = _last_lineage_ts(ledger_dir / LINEAGE_FILENAME)
     current = datetime.fromtimestamp(now(), tz=timezone.utc)
     if last is not None and current - last <= timedelta(days=HOOK_RECENT_DAYS):
+        if TASK_CONTEXT_FLAG not in command:
+            return Check(name, "ok", "設定済み・最近の記録あり（%s を付けると、再開・圧縮・分岐の後に、この会話の"
+                                     "タスクを Claude に知らせます）" % TASK_CONTEXT_FLAG)
         return Check(name, "ok", "設定済み・最近の記録あり")
     return Check(name, "warn", "設定されていますが、最近の記録がありません")
 
@@ -238,27 +253,35 @@ def _task_facts(cfg: Config, claude_dir: Path, home: str):
     root, error = _tasks_root_or_none(cfg, claude_dir, home)
     facts = {"root_exists": False, "root_writable": False, "readme": False, "additional_dirs": False,
              "skills": {n: (claude_dir / "skills" / n / "SKILL.md").is_file() for n in TASK_SKILLS},
-             "claude_md": False, "readme_current": False, "claude_md_current": False}  # type: Dict[str, Any]
+             # 置いてあるスキルが、今の手順の目印（SKILL_MARKS）を持つか（読めないスキルは古いとしない）
+             "skills_current": {n: SKILL_MARKS[n] in _read_or(claude_dir / "skills" / n / "SKILL.md", SKILL_MARKS[n])
+                                for n in TASK_SKILLS},
+             "claude_md": False, "readme_current": False, "claude_md_current": False,
+             "readme_missing": []}  # type: Dict[str, Any]
     if root is not None:
         facts["root_exists"] = root.is_dir()
         facts["root_writable"] = root.is_dir() and os.access(str(root), os.W_OK)
         facts["readme"] = (root / "README.md").is_file()
         facts["additional_dirs"] = _additional_dirs_ok(claude_dir / "settings.json", root, home)
         facts["claude_md"] = _claude_md_ok(claude_dir / "CLAUDE.md", root, home)
-        facts["readme_current"] = facts["readme"] and readme_is_current(_read_or(root / "README.md", WORK_FILES_HEADING))
+        if facts["readme"]:  # 読めない README は古いとしない
+            facts["readme_missing"] = [h[3:] for h in readme_missing(_read_or(root / "README.md",
+                                                                              "\n".join(README_HEADINGS)))]
+        facts["readme_current"] = facts["readme"] and not facts["readme_missing"]
         facts["claude_md_current"] = WORK_FILES_MARK in _read_or(claude_dir / "CLAUDE.md", "")
     return root, error, facts
 
 
 def task_report(cfg: Config, *, claude_dir: Path, home: str) -> Dict[str, Any]:
     """タスクの導入の、あるかないかだけ（パスやファイルの中身は入れない）。"""
-    return _task_facts(cfg, claude_dir, home)[2]
+    facts = _task_facts(cfg, claude_dir, home)[2]
+    return {k: v for k, v in facts.items() if k != "readme_missing"}  # 見出しの名前は入れない
 
 
 # タスクの点検の名前（tsuzuki doctor に出る）
 CHECK_ROOT, CHECK_README, CHECK_ALLOW, CHECK_SKILLS, CHECK_CLAUDE_MD = (
     "タスクの置き場所", "タスクの決まり（README.md）", "Claude Code の書き込みの許可",
-    "スキル（task-start・task-handoff）", "CLAUDE.md の決まり")
+    "スキル（task-start・task-handoff・session-recall）", "CLAUDE.md の決まり")
 TASK_CHECK_NAMES = (CHECK_ROOT, CHECK_README, CHECK_ALLOW, CHECK_SKILLS, CHECK_CLAUDE_MD)
 
 
@@ -279,7 +302,8 @@ def task_checks(cfg: Config, *, claude_dir: Path, home: str) -> List[Check]:
     if not f["readme"]:
         checks.append(Check(names[1], "warn", "%s がありません" % (root / "README.md")))
     elif not f["readme_current"]:
-        checks.append(Check(names[1], "warn", "作業用のファイルの節がありません（タスクのカードの「Claude で使う準備」から足せます）"))
+        checks.append(Check(names[1], "warn", "古い：%sの節がありません（タスクのカードの「Claude で使う準備」から足せます）"
+                            % "・".join("「%s」" % h for h in f["readme_missing"])))
     else:
         checks.append(Check(names[1], "ok", "あります"))
     # この3つは、~/.claude になくてもよい（タスクのカードの「Claude で使う準備」が、会話を始めるフォルダーに置く）
@@ -288,8 +312,17 @@ def task_checks(cfg: Config, *, claude_dir: Path, home: str) -> List[Check]:
     checks.append(Check(names[2], "ok", "設定済み") if f["additional_dirs"]
                   else Check(names[2], "ok", "%s/settings.json にはありません%s" % (where, hint)))
     missing = [n for n in TASK_SKILLS if not f["skills"][n]]
-    checks.append(Check(names[3], "ok", "2つともあります") if not missing
-                  else Check(names[3], "ok", "%s/skills にはありません: %s%s" % (where, "、".join(missing), hint)))
+    stale = [n for n in TASK_SKILLS if f["skills"][n] and not f["skills_current"][n]]
+    if stale:
+        # 上書きはしない。古いスキルを消してから、雛形を置き直してもらう
+        checks.append(Check(names[3], "ok", "（古い）%s/skills の %s に、今の手順（%s）がありません。"
+                                            "消してから tsuzuki templates の雛形を置くか、タスクのカードから会話を始める"
+                                            "フォルダーに置いてください" % (where, "・".join(stale),
+                                                                     "・".join(SKILL_MARKS[n] for n in stale))))
+    elif not missing:
+        checks.append(Check(names[3], "ok", "3つともあります"))
+    else:
+        checks.append(Check(names[3], "ok", "%s/skills にはありません: %s%s" % (where, "、".join(missing), hint)))
     if not f["claude_md"]:
         checks.append(Check(names[4], "ok", "%s/CLAUDE.md にはありません%s" % (where, hint)))
     elif not f["claude_md_current"]:

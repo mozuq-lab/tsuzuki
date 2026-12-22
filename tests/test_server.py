@@ -833,6 +833,23 @@ class ServerTest(ServerCase):
         self.assertIn("会話 1セッション ・ 資料 1件 ・ 入力履歴 1件", whole)
         self.assertNotIn("listnote", self.get("/frag/docs?q=" + q, cookie=True).body)
 
+    def test_fork_sources_fold_under_the_fork(self):
+        # 記録で確かな分岐先が並ぶ分岐元は、分岐先の行の下に畳む。「分岐元も並べる」（forks=1）なら畳まない
+        fork = sid(3)
+        self.fake.write(self.proj, fork, [user("分岐して続ける", t(30), fork, self.proj, forked_from=S1)])
+        self.reindex()
+        rows = self.get("/frag/list?days=all", cookie=True).body
+        self.assertIn('data-action="forks" data-session="%s"' % fork, rows)
+        self.assertIn('<div class="forks" id="forks-%s" hidden><div class="row fork-src" data-session="%s">'
+                      % (fork, S1), rows)
+        plain = self.get("/frag/list?days=all&forks=1", cookie=True).body
+        self.assertNotIn("fork-src", plain)
+        self.assertIn('<div class="row" data-session="%s">' % S1, plain)
+        self.cfg.forks_in_list = True
+        self.assertNotIn("fork-src", self.get("/frag/list?days=all", cookie=True).body)
+        self.assertIn("fork-src", self.get("/frag/list?days=all&forks=0", cookie=True).body)
+        self.assertIn('name="tsuzuki-forks-in-list" content="1"', self.get("/", cookie=True).body)
+
     def test_orphans_are_paged(self):
         batch = os.path.join(self.work, "batch")
         os.makedirs(batch)
@@ -1151,7 +1168,7 @@ class TaskServerTest(ServerCase):
         self.assertEqual(names, ["決まりのファイル", "CLAUDE.local.md の決まり", "スキル", "書き込みの許可"])
         self.assertEqual(whats, ["%s/README.md がありません" % root,
                                  "%s/CLAUDE.local.md に、タスクの決まりを読む文を足します" % proj,
-                                 "task-start・task-handoff を %s/.claude/skills に置きます" % proj,
+                                 "task-start・task-handoff・session-recall を %s/.claude/skills に置きます" % proj,
                                  "%s/.claude/settings.local.json の additionalDirectories に、タスクの置き場所を足します"
                                  % proj])
         self.assertIn("このタスクの会話を始めるフォルダー（%s）に置きます" % proj, html.unescape(card))
@@ -1232,6 +1249,22 @@ class TaskServerTest(ServerCase):
         self.assertEqual(self.get("/frag/task-file/2026-11-20-a?f=" + quote("sql/a b#?%.sql", safe="")).status,
                          403)  # 鍵がない
 
+    def test_task_md_versions_and_their_difference(self):
+        write_file(self.task_md, self.text() + "\n- 足した行 <b>\n")
+        self.reindex(tasks_root=Path(self.tasks_root))
+        card = self.frag("/frag/task/2026-11-20-a")
+        self.assertIn("前の版との違い", card)
+        self.assertIn("＋ - 足した行 &lt;b&gt;", card)
+        conn = make_ledger(self.ledger)
+        ids = [r[0] for r in conn.execute("SELECT id FROM task_md_versions WHERE task = '2026-11-20-a' ORDER BY id DESC")]
+        conn.close()
+        self.assertEqual(len(ids), 2)
+        self.assertIn("＋ - 足した行 &lt;b&gt;", self.frag("/frag/task-diff/2026-11-20-a?v=%d" % ids[0]))
+        self.assertIn("前の版がありません", self.frag("/frag/task-diff/2026-11-20-a?v=%d" % ids[1]))
+        for path in ("/frag/task-diff/2026-11-22-%s?v=%d" % (quote("ログイン"), ids[0]), "/frag/task-diff/nope?v=1"):
+            self.assertEqual(self.get(path, cookie=True).status, 404, path)  # ほかのタスクの版は出さない
+        self.assertEqual(self.get("/frag/task-diff/2026-11-20-a?v=x", cookie=True).status, 400)
+
     def test_task_file_fragment_after_the_file_is_gone(self):
         path = os.path.join(self.tasks_root, "2026-11-20-a", "check.sql")
         write_file(path, "select 1;\n")
@@ -1278,7 +1311,7 @@ class TaskServerTest(ServerCase):
         self.assertIn('data-action="tasks-readme" data-mode="section"', card)
         r = self.action("/api/tasks-readme", {"mode": "section"}).json()
         self.assertEqual((r["ok"], r["message"]),
-                         (True, "タスクの決まり（README.md）に、作業用のファイルの節を足しました: %s/README.md" % shown))
+                         (True, "タスクの決まり（README.md）に、足りない節を足しました: %s/README.md" % shown))
         self.assertEqual(self.text(readme), "# 古い決まり\n\n" + readme_section(tasks_root_display=shown))
         # 2つ目の窓から押しても書かず、成功として返す（画面がカードを読み直し、「古い」が消える）
         again = self.action("/api/tasks-readme", {"mode": "section"}).json()
@@ -1575,6 +1608,41 @@ class TaskServerTest(ServerCase):
             self.assertIsNone(conn.execute("SELECT 1 FROM documents WHERE path LIKE ?",
                                            (os.path.join(self.tasks_root, "2026-11-20-a") + "/%",)).fetchone())
 
+    def test_task_file_trash(self):
+        # 片付け候補（名前が cleanup_patterns に合う、このタスクのフォルダーの、印のないファイル）を1つずつゴミ箱へ
+        task = "2026-11-20-a"
+        folder = os.path.join(self.tasks_root, task)
+        trash = os.path.join(self.root, "trash")
+        os.makedirs(trash)
+        for name in ("plan.md.bak", "plan.before-edit.md", "keep.md", "sub/old.tmp", "star.orig", "data.csv.orig"):
+            write_file(os.path.join(folder, name), "x\n")
+        os.symlink(os.path.join(folder, "keep.md"), os.path.join(folder, "link.bak"))
+        self.reindex(tasks_root=Path(self.tasks_root))
+        self.action("/api/task-pin", {"task": task, "path": os.path.join(folder, "star.orig"), "pin": True})
+        card = self.frag("/frag/task/" + task)
+        for name in ("plan.md.bak", "plan.before-edit.md", "sub/old.tmp", "data.csv.orig"):
+            self.assertIn('data-action="task-file-trash" data-path="%s"' % os.path.join(folder, name), card)
+        self.assertEqual(card.count('class="tag cleanup"'), 4)  # 印（★）の付いたファイルと task.md には付けない
+        self.assertNotIn('data-path="%s" data-confirm' % os.path.join(folder, "star.orig"), card)
+        with mock.patch("tsuzuki.taskwrite.find_trash", return_value=trash):
+            answer = self.action("/api/task-file-trash", {"task": task, "path": os.path.join(folder, "plan.md.bak")})
+            self.assertEqual(answer.json(), {"ok": True, "needs_confirm": False,
+                                             "message": server.FILE_TRASHED % "plan.md.bak"})
+            self.assertTrue(os.path.isfile(os.path.join(trash, "plan.md.bak")))
+            self.assertNotIn("plan.md.bak", self.frag("/frag/task/" + task))
+            # カードに片付け候補として並ばないファイルは断る（候補でない・印付き・task.md・リンク・外のファイル）
+            for path in (os.path.join(folder, "keep.md"), os.path.join(folder, "star.orig"),
+                         os.path.join(folder, "task.md"), os.path.join(folder, "link.bak"), self.md_path,
+                         os.path.join(folder, "plan.md.bak")):
+                with self.subTest(path=path):
+                    answer = self.action("/api/task-file-trash", {"task": task, "path": path}).json()
+                    self.assertEqual((answer["ok"], answer["message"]), (False, server.NOT_CLEANUP))
+            answer = self.action("/api/task-file-trash", {"task": "2026-99-99-x", "path": self.md_path}).json()
+            self.assertFalse(answer["ok"])
+        self.assertEqual(sorted(os.listdir(trash)), ["plan.md.bak"])
+        self.assertTrue(os.path.isfile(os.path.join(folder, "keep.md")))
+        self.assertTrue(os.path.isfile(os.path.join(folder, "star.orig")))
+
     def test_task_copy_doc(self):
         task = "2026-11-20-a"
         self.action("/api/task-link", {"task": task, "session_id": S1, "action": "add"})
@@ -1727,7 +1795,7 @@ class TaskServerTest(ServerCase):
         card = self.frag("/frag/task/2026-11-20-a")
         st = os.stat(self.task_md)
         self.assertEqual(self.card_stamp(card), (st.st_mtime, st.st_size))
-        self.assertIn('<div class="task-card" data-task="2026-11-20-a" data-mtime="%r" data-size="%d">'
+        self.assertIn('<div class="task-card" data-task="2026-11-20-a" data-mtime="%r" data-size="%d" data-hows="vscode,copy">'
                       % (st.st_mtime, st.st_size), card)
         self.assertIn('data-copy="@%s"' % self.task_md, card)
         self.assertIn('data-action="task-conversation" data-how="vscode"', card)
@@ -2252,6 +2320,43 @@ class TaskServerTest(ServerCase):
         copy = self.action("/api/task-conversation", {"task": "2026-11-20-a", "how": "copy"}).json()
         self.assertEqual(copy["command"], "cd %s && claude '@%s を読んで、次の一手から進めてください。'"
                          % (self.proj, self.task_md))
+        self.assertEqual(len(self.calls), 1)
+
+    def test_task_doc_conversation(self):
+        # カードの資料か作業用のファイルを読む依頼で始める。依頼は書き換えられ、モデルは決まった名前だけ
+        task = "2026-11-20-a"
+        folder = os.path.join(self.tasks_root, task)
+        write_file(os.path.join(folder, "research.md"), "# 調査\n")
+        write_file(os.path.join(folder, "api", "login.http"), "GET /\n")
+        self.reindex(tasks_root=Path(self.tasks_root))
+        card = self.frag("/frag/task/" + task)
+        self.assertIn('data-prompt="@%s を読んで、書かれている作業を進めてください。"' % os.path.join(folder, "research.md"),
+                      card)
+        self.assertIn('data-hows="vscode,copy"', card)
+        doc, http = os.path.join(folder, "research.md"), os.path.join(folder, "api", "login.http")
+        for path in (doc, http):
+            self.assertIn('data-action="doc-conversation" data-path="%s"' % path, card)
+        body = {"task": task, "path": doc, "how": "copy", "prompt": " @%s を読んで、まとめて " % doc, "model": "opus"}
+        copy = self.action("/api/task-doc-conversation", body).json()
+        self.assertEqual((copy["ok"], copy["command"]),
+                         (True, "cd %s && claude --model opus '@%s を読んで、まとめて'" % (self.proj, doc)))
+        copy = self.action("/api/task-doc-conversation", dict(body, path=http, model="")).json()
+        self.assertEqual(copy["command"], "cd %s && claude '@%s を読んで、まとめて'" % (self.proj, doc))
+        r = self.action("/api/task-doc-conversation", dict(body, how="terminal")).json()
+        self.assertEqual(r["message"], "Terminal で新しい会話を始めました")
+        self.assertIn("claude --model opus", self.calls[-1][2])
+        # カードにないファイル・空の依頼・長すぎる依頼・改行は断る。モデルの名前が違えば 400
+        for change, message in ((dict(path=self.md_path), server.NOT_TASK_DOC),
+                                (dict(path=os.path.join(folder, "task.md") + "x"), server.NOT_TASK_DOC),
+                                (dict(prompt="  "), server.EMPTY_PROMPT),
+                                (dict(prompt="あ" * (server.DOC_PROMPT_CHARS + 1)), server.LONG_PROMPT),
+                                (dict(prompt="読んで\nrm -rf ~"), server.CONTROL_IN_PROMPT),
+                                (dict(prompt="--dangerously-skip-permissions"), server.DASH_PROMPT),
+                                (dict(task="2026-99-99-x"), "台帳にないタスクです")):
+            with self.subTest(change=change):
+                answer = self.action("/api/task-doc-conversation", dict(body, **change)).json()
+                self.assertEqual((answer["ok"], answer["message"]), (False, message))
+        self.assertEqual(self.action("/api/task-doc-conversation", dict(body, model="gpt")).status, 400)
         self.assertEqual(len(self.calls), 1)
 
     def test_task_conversation_in_a_workspace(self):

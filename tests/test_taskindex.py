@@ -53,6 +53,22 @@ class TaskIndexTest(unittest.TestCase):
         displays = {r[0] for r in self.conn.execute("SELECT display FROM places")}
         self.assertTrue({"タスク", "共通の資料"} <= displays)
 
+    def test_each_change_of_task_md_is_kept_as_a_version(self):
+        md = self.root + "/2026-11-20-login/task.md"
+        self.sync()
+        self.sync()
+        write_file(md, SAMPLE.replace("結合テストを通す", "PR を出す"))
+        self.sync()
+        texts = [r[0] for r in self.conn.execute(
+            "SELECT text FROM task_md_versions WHERE task = '2026-11-20-login' ORDER BY id")]
+        self.assertEqual(texts, [SAMPLE, SAMPLE.replace("結合テストを通す", "PR を出す")])
+        # 画面の外でフォルダーが消えても、版は残す（ゴミ箱に入れたときだけ消す）
+        shutil.rmtree(self.root + "/2026-11-20-login")
+        self.sync()
+        self.assertEqual(count(self.conn, "tasks"), 1)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM task_md_versions WHERE task = '2026-11-20-login'")
+                         .fetchone()[0], 2)
+
     def test_former_names_are_stored(self):
         write_file(self.root + "/2026-11-22-new/task.md", "---\ntitle: n\nformer_names: 2026-11-19-old\n---\n# n\n")
         self.sync()

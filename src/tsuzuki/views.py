@@ -5,7 +5,7 @@ import sqlite3
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from tsuzuki.documents import classify_kind
 from tsuzuki.ingest import choose_title
@@ -227,9 +227,13 @@ _DOC_SELECT = "SELECT " + _DOC_COLUMNS + _DOC_FROM  # 一覧では本文（最�
 
 def list_sessions(conn: sqlite3.Connection, *, place_id: Optional[int] = None, days: Optional[float] = None,
                   include_headless: bool = False, limit: int = LIST_LIMIT, live: Dict[str, LiveSession],
-                  now: Callable[[], float] = time.time) -> List[SessionRow]:
-    """最後の動きの新しい順。空のセッションは出さず、ヘッドレスは include_headless のときだけ出す。"""
+                  fold_forks: bool = False, now: Callable[[], float] = time.time) -> List[SessionRow]:
+    """最後の動きの新しい順。空のセッションは出さず、ヘッドレスは include_headless のときだけ出す。
+    fold_forks なら、同じ条件で分岐先が並ぶ分岐元（動いていないもの）を出さない（fork_sources で行の下に畳む）。"""
     where, params = _list_filter(place_id, days, include_headless, now)
+    if fold_forks:
+        hide, more = _fork_hide(place_id, days, include_headless, now, live)
+        where, params = where + " AND NOT " + hide, params + more
     rows = _rows(conn, _SESSION_SELECT + " WHERE " + where
                  + " ORDER BY s.ended_at IS NULL, s.ended_at DESC, s.id LIMIT ?", params + [max(0, limit)])
     prs, labels = _prs(conn, [r["id"] for r in rows]), _labels(conn)
@@ -237,10 +241,54 @@ def list_sessions(conn: sqlite3.Connection, *, place_id: Optional[int] = None, d
 
 
 def count_sessions(conn: sqlite3.Connection, *, place_id: Optional[int] = None, days: Optional[float] = None,
-                   include_headless: bool = False, now: Callable[[], float] = time.time) -> int:
+                   include_headless: bool = False, fold_forks: bool = False,
+                   live: Optional[Dict[str, LiveSession]] = None, now: Callable[[], float] = time.time) -> int:
     """list_sessions と同じ条件に合うセッションの数（一覧を上限で切ったときに、画面に出す）。"""
     where, params = _list_filter(place_id, days, include_headless, now)
+    if fold_forks:
+        hide, more = _fork_hide(place_id, days, include_headless, now, live or {})
+        where, params = where + " AND NOT " + hide, params + more
     return conn.execute("SELECT COUNT(*) FROM sessions s WHERE " + where, params).fetchone()[0]
+
+
+def fork_sources(conn: sqlite3.Connection, rows: Sequence[SessionRow], *, place_id: Optional[int] = None,
+                 days: Optional[float] = None, include_headless: bool = False, live: Dict[str, LiveSession],
+                 now: Callable[[], float] = time.time) -> Dict[str, List[SessionRow]]:
+    """list_sessions(fold_forks=True) が畳んだ分岐元を、並んだ行ごとに（行の ID → 分岐元の行。新しい順）。
+    分岐元の分岐元もたどり、1つの分岐元は、それにつながる行のうち一覧で先に並ぶ行にだけ入れる。"""
+    where, params = _list_filter(place_id, days, include_headless, now)
+    hide, more = _fork_hide(place_id, days, include_headless, now, live)
+    hidden = {r[0] for r in conn.execute("SELECT s.id FROM sessions s WHERE " + where + " AND " + hide,
+                                         params + more)}
+    if not hidden:
+        return {}
+    sources = {}  # type: Dict[str, List[str]]
+    for src, dst in conn.execute("SELECT src, dst FROM relations WHERE type = 'fork' AND confidence = 'confirmed'"):
+        if src in hidden:
+            sources.setdefault(dst, []).append(src)
+    placed, groups = set(), {}  # type: Set[str], Dict[str, List[str]]
+    for row in rows:
+        found, frontier = [], [row.id]
+        while frontier:
+            step = []
+            for dst in frontier:
+                for src in sources.get(dst, []):
+                    if src not in placed:
+                        placed.add(src)
+                        found.append(src)
+                        step.append(src)
+            frontier = step
+        if found:
+            groups[row.id] = found
+    found_rows = _session_rows(conn, [sid for ids in groups.values() for sid in ids], live)
+    out = {}  # type: Dict[str, List[SessionRow]]
+    for row_id, ids in groups.items():
+        items = [found_rows[sid] for sid in ids if sid in found_rows]
+        items.sort(key=lambda r: r.id)
+        items.sort(key=lambda r: (r.ended_at is not None, r.ended_at or ""), reverse=True)
+        if items:
+            out[row_id] = items
+    return out
 
 
 def session_detail(conn: sqlite3.Connection, session_id: str, *, live: Dict[str, LiveSession],
@@ -457,18 +505,31 @@ def _label(labels: Dict[str, str], display: Optional[str]) -> str:
 
 
 def _list_filter(place_id: Optional[int], days: Optional[float], include_headless: bool,
-                 now: Callable[[], float]) -> Tuple[str, List[Any]]:
-    """一覧の条件（WHERE の中身と値）。list_sessions と count_sessions で同じものを使う。"""
+                 now: Callable[[], float], alias: str = "s") -> Tuple[str, List[Any]]:
+    """一覧の条件（WHERE の中身と値）。list_sessions と count_sessions で同じものを使う。alias は sessions の別名。"""
     kinds = ["interactive", "headless"] if include_headless else ["interactive"]
-    where, params = ["s.kind IN (%s)" % _marks(len(kinds))], list(kinds)  # type: List[str], List[Any]
+    where, params = ["%s.kind IN (%s)" % (alias, _marks(len(kinds)))], list(kinds)  # type: List[str], List[Any]
     if place_id is not None:
-        where.append("s.place_id = ?")
+        where.append(alias + ".place_id = ?")
         params.append(place_id)
     since = _since(days, now)
     if since is not None:
-        where.append("s.ended_at >= ?")
+        where.append(alias + ".ended_at >= ?")
         params.append(since)
     return " AND ".join(where), params
+
+
+def _fork_hide(place_id: Optional[int], days: Optional[float], include_headless: bool, now: Callable[[], float],
+               live: Dict[str, LiveSession]) -> Tuple[str, List[Any]]:
+    """畳む分岐元の条件（s についての式と値）。記録で確かな分岐先が一覧と同じ条件に合い、今動いていないもの。"""
+    child, params = _list_filter(place_id, days, include_headless, now, alias="c")
+    sql = ("(s.id IN (SELECT r.src FROM relations r JOIN sessions c ON c.id = r.dst"
+           " WHERE r.type = 'fork' AND r.confidence = 'confirmed' AND " + child + ")")
+    ids = sorted(live)
+    if ids:
+        sql += " AND s.id NOT IN (%s)" % _marks(len(ids))
+        params += ids
+    return sql + ")", params
 
 
 def _docs_filter(kind: Optional[str], place_id: Optional[int]) -> Tuple[str, List[Any]]:

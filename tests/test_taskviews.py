@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 from tsuzuki.taskpins import add_pin
-from tsuzuki.taskviews import (DirStat, list_tasks, open_task_choices, origin_web_base, session_tasks, task_counts,
+from tsuzuki.taskviews import (DirStat, is_cleanup_candidate, list_tasks, open_task_choices, origin_web_base, session_tasks, task_counts,
                               task_detail, task_doc_paths, task_lines, task_work_paths, ticket_links)
 from tests.fixtures import allow_system_tmp, make_ledger
 
@@ -121,6 +121,72 @@ class TaskViewsTest(unittest.TestCase):
         self.assertEqual((rows["a"].stage, rows["a"].stage_from_pr, rows["a"].pr_numbers), ("PR", True, ["12"]))
         self.assertEqual((rows["b"].stage, rows["b"].stage_from_pr), ("調査", False))
         self.assertEqual((rows["c"].stage, rows["c"].stage_label), ("修正", "修正"))
+
+    def test_pr_from_task_md_and_from_the_owner_saying_so(self):
+        # task.md の pr の行・本文から拾った PR と、本人の入力で「PR を作った」と言った会話も、PR の根拠にする
+        self.add_task("a", stage="実装")
+        with self.conn:
+            self.conn.execute("UPDATE tasks SET prs = ? WHERE name = 'a'", (json.dumps(["#7", "https://x/o/r/pull/9"]),))
+        self.add_task("b", stage="調査")
+        self.link("b", "s1", "wrote", "confirmed")
+        with self.conn:
+            self.conn.execute("INSERT INTO session_pr_said(session_id, ts) VALUES ('s1', '2026-11-21T01:00:00Z')")
+        self.add_task("c", stage="調査")
+        self.link("c", "s2", "ticket", "weak")
+        with self.conn:
+            self.conn.execute("INSERT INTO session_pr_said(session_id, ts) VALUES ('s2', '2026-11-21T01:00:00Z')")
+        rows = {r.name: r for r in list_tasks(self.conn, status="all", live={})}
+        self.assertEqual((rows["a"].stage, rows["a"].stage_from_pr, rows["a"].pr_numbers), ("PR", True, ["7", "9"]))
+        self.assertEqual((rows["b"].stage, rows["b"].stage_from_pr, rows["b"].pr_numbers), ("PR", True, []))
+        self.assertEqual((rows["c"].stage, rows["c"].stage_from_pr), ("調査", False))  # 推定（弱）は数えない
+        self.assertEqual(self.detail("a").prs, ["#7", "https://x/o/r/pull/9"])
+        self.assertEqual((self.detail("b").prs, self.detail("b").pr_said), ([], True))
+
+    def test_pr_numbers_from_task_md_become_links_from_origin(self):
+        repo = self.tmp + "/repo"
+        os.makedirs(repo + "/.git")
+        with open(repo + "/.git/config", "w", encoding="utf-8") as f:
+            f.write('[remote "origin"]\n\turl = git@github.com:o/r.git\n')
+        self.add_task("a", stage="PR", repo=repo)
+        self.link("a", "s1", "wrote", "confirmed")
+        self.add_pr("s1", "https://github.com/o/r/pull/12")
+        with self.conn:
+            self.conn.execute("UPDATE tasks SET prs = ? WHERE name = 'a'", (json.dumps(["#12", "#3"]),))
+        self.assertEqual(self.detail("a").prs, ["https://github.com/o/r/pull/3", "https://github.com/o/r/pull/12"])
+
+    def test_prompts_after_the_handoff_are_counted(self):
+        # updated（地方時の分）＋60秒より後の、確定・推定（強）の会話の本人の入力だけを数える
+        self.add_task("a", updated="2026-11-21T10:00")  # 01:00Z（Asia/Tokyo）
+        self.link("a", "s1", "wrote", "confirmed")
+        self.link("a", "s2", "read_task_md", "strong")
+        self.link("a", "s3", "ticket", "weak")
+        self.add_prompt("s1", "2026-11-21T01:00:30.000Z")  # 書いた分の中
+        self.add_prompt("s1", "2026-11-21T01:01:00.000Z")  # ちょうど＋60秒（後ではない）
+        self.add_prompt("s1", "2026-11-21T01:01:01.000Z")
+        self.add_prompt("s2", "2026-11-21T02:00:00.000Z")
+        self.add_prompt("s3", "2026-11-21T03:00:00.000Z")
+        with self.conn:
+            self.conn.execute("INSERT INTO messages(session_id, seq, turn, ts, role, text) "
+                              "VALUES ('s2', 9, 9, '2026-11-21T02:00:01.000Z', 'assistant', '応答')")
+        self.assertEqual(list_tasks(self.conn, live={})[0].after_handoff, 2)
+
+    def test_prompts_after_the_handoff_without_updated_use_the_file_time(self):
+        self.add_task("a")
+        with self.conn:
+            self.conn.execute("UPDATE tasks SET md_mtime = ? WHERE name = 'a'", (1795000000.0,))  # 2026-11-18T11:06:40Z
+        self.link("a", "s1", "wrote", "confirmed")
+        self.add_prompt("s1", "2026-11-18T11:06:00.000Z")
+        self.add_prompt("s1", "2026-11-18T11:08:00.000Z")
+        self.assertEqual(list_tasks(self.conn, live={})[0].after_handoff, 1)
+
+    def test_review_stage_is_read_as_pr_without_a_warning(self):
+        self.add_task("a", stage="PR", stage_raw="レビュー待ち")
+        self.add_task("b", stage="チケット", stage_raw="あとで")
+        a, b = self.detail("a"), self.detail("b")
+        self.assertEqual((a.row.stage, a.stage_alias), ("PR", "レビュー待ち"))
+        self.assertFalse([w for w in a.warnings if "段階" in w])
+        self.assertIsNone(b.stage_alias)
+        self.assertIn("段階の値を読めません: あとで", b.warnings)
 
     def test_line2(self):
         self.add_task("a", sections={"次の一手": "\n- 結合テストを通す\n- 次"})
@@ -558,3 +624,19 @@ class TaskViewsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CleanupCandidateTest(unittest.TestCase):
+    def test_names(self):
+        # 名前（パスの最後）が形に合う、タスクのフォルダーの中のファイル。task.md とフォルダーの外は候補にしない
+        task = "/t/2026-11-20-a"
+        patterns = ["*.orig", "*.rej", "*.bak", "*.tmp", "*.old", "*~", "*before-*", "*.before.*"]
+        for rel, want in (("a.md.orig", True), ("x.rej", True), ("sub/y.bak", True), ("z.tmp", True), ("o.old", True),
+                          ("notes.md~", True), ("plan.before-edit.md", True), ("plan.before.md", True),
+                          ("before-plan.md", True), ("plan.md", False), ("a.BAK", False), ("bak", False),
+                          ("old/plan.md", False), ("task.md", False)):
+            with self.subTest(rel=rel):
+                self.assertEqual(is_cleanup_candidate(task + "/" + rel, task, patterns), want)
+        self.assertFalse(is_cleanup_candidate("/t/2026-11-21-b/x.bak", task, patterns))
+        self.assertFalse(is_cleanup_candidate(task, task, ["*"]))
+        self.assertFalse(is_cleanup_candidate(task + "/a.bak", task, []))

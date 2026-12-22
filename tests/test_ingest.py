@@ -63,6 +63,16 @@ class IngestTest(unittest.TestCase):
         self.assertIn(cwd + "/docs/a.md", r.touched_docs)
         self.assertEqual([x[0] for x in conn.execute("SELECT url FROM session_prs")], ["https://github.com/o/r/pull/4"])
 
+    def test_owner_saying_a_pr_was_made_is_kept_once(self):
+        p = self.fake.write("/w", sid(1), [
+            user("見出しを直して仕上げてください", t(0), sid(1), "/w"),
+            user("PR を作成しました", t(1), sid(1), "/w"),
+            user("プルリクを上げました", t(2), sid(1), "/w"),
+        ])
+        ingest_transcript(self.conn, p, self.ctx)
+        self.assertEqual([tuple(r) for r in self.conn.execute("SELECT session_id, ts FROM session_pr_said")],
+                         [(sid(1), t(1))])
+
     def test_titles(self):
         self.assertEqual(choose_title("最初の依頼の文 (Branch)", None, "分岐の題名", "x"), "分岐の題名")
         self.assertEqual(choose_title("最初の依頼の文 (Branch)", None, None, "x"), "最初の依頼の文")

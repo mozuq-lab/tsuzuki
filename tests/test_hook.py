@@ -186,6 +186,53 @@ class HookCliTest(unittest.TestCase):
         self.assertTrue((self.ledger / "lineage.jsonl").exists())
 
 
+    def write_tasks(self, tasks):
+        (self.ledger / "session-tasks.json").write_text(json.dumps(tasks, ensure_ascii=False), encoding="utf-8")
+
+    def run_context(self, data):
+        env = {k: v for k, v in os.environ.items() if k not in ("TSUZUKI_HOME", "CLAUDE_CONFIG_DIR")}
+        env["PYTHONPATH"] = "src"
+        return subprocess.run([sys.executable, "-m", "tsuzuki", "--claude-dir", str(self.claude),
+                               "--ledger-dir", str(self.ledger), "hook", "session-start", "--task-context"],
+                              input=json.dumps(data).encode("utf-8"), capture_output=True, env=env)
+
+    def test_task_context_after_resume_compact_and_fork(self):
+        entry = {"task": "2026-12-01-a", "task_md": "/Users/me/tasks/2026-12-01-a/task.md", "ticket": "#123",
+                 "stage": "PR", "updated": "2026-12-11T13:36"}
+        self.write_tasks({sid(1): entry})
+        line = ("Tsuzuki: この会話のタスクは @/Users/me/tasks/2026-12-01-a/task.md （#123・PR・引き継ぎ 2026-12-11 13:36）"
+                "です。区切りでは task.md を書き直してください。\n")
+        for source in ("resume", "compact"):
+            p = self.run_context({"session_id": sid(1), "source": source})
+            self.assertEqual((p.returncode, p.stdout.decode("utf-8"), p.stderr), (0, line, b""), source)
+        # 分岐した会話はまだ表にないので、記録の先頭の forkedFrom から分岐元のタスクを引く
+        transcript = self.claude / "fork.jsonl"
+        transcript.write_text("{bad\n" + json.dumps({"type": "user", "forkedFrom": {"sessionId": sid(1)}}) + "\n",
+                              encoding="utf-8")
+        p = self.run_context({"session_id": sid(5), "source": "fork", "transcript_path": str(transcript)})
+        self.assertEqual(p.stdout.decode("utf-8"), line)
+        self.assertTrue((self.ledger / "lineage.jsonl").exists())  # 親の行も残す
+
+    def test_task_context_stays_silent_otherwise(self):
+        self.write_tasks({sid(1): {"task_md": "/t/a b/task.md", "ticket": None, "stage": "", "updated": None}})
+        p = self.run_context({"session_id": sid(1), "source": "resume"})
+        self.assertEqual(p.stdout.decode("utf-8"),
+                         'Tsuzuki: この会話のタスクは @"/t/a b/task.md" です。区切りでは task.md を書き直してください。\n')
+        for data in ({"session_id": sid(1), "source": "startup"}, {"session_id": sid(1), "source": "clear"},
+                     {"session_id": sid(2), "source": "resume"},
+                     {"session_id": sid(2), "source": "fork", "transcript_path": str(self.claude / "nope.jsonl")}):
+            p = self.run_context(data)
+            self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"", b""), data)
+        p = self.run_hook(b'{"session_id": "' + sid(1).encode() + b'", "source": "resume"}')  # 付けなければ出さない
+        self.assertEqual(p.stdout, b"")
+        (self.ledger / "session-tasks.json").write_text("{ broken", encoding="utf-8")
+        p = self.run_context({"session_id": sid(1), "source": "resume"})
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"", b""))
+        (self.ledger / "session-tasks.json").unlink()
+        p = self.run_context({"session_id": sid(1), "source": "resume"})
+        self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"", b""))
+
+
 class LazyImportTest(unittest.TestCase):
     def check(self, module, forbidden):
         code = ("import sys, %s\n"
@@ -205,10 +252,10 @@ class LazyImportTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             code = ("import sys\n"
                     "from tsuzuki.cli import main\n"
-                    "main(['--claude-dir', %r, '--ledger-dir', %r, 'hook', 'session-start'])\n"
+                    "main(['--claude-dir', %r, '--ledger-dir', %r, 'hook', 'session-start', '--task-context'])\n"
                     "print('sqlite3' in sys.modules)" % (d, d))
             p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
-                               input='{"session_id": "x"}', env={**os.environ, "PYTHONPATH": "src"})
+                               input='{"session_id": "x", "source": "resume"}', env={**os.environ, "PYTHONPATH": "src"})
         self.assertEqual((p.returncode, p.stdout.strip()), (0, "False"), p.stderr)
 
 

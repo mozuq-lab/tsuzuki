@@ -16,10 +16,12 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from tsuzuki.render import fmt_local, render_markdown, render_plain, render_pre
 from tsuzuki.retention import iso_utc
+from tsuzuki.resume import doc_prompt
 from tsuzuki.tasks import (SHARED_DIR, STAGES, TaskFile, at_reference, no_waiting, stage_label, ticket_numbers,
                            within)
-from tsuzuki.taskviews import (DOC_BUNDLE_LIMIT, STATUS_LABELS, WORK_FILES_LIMIT, DirStat, TaskDetail, TaskFileItem,
+from tsuzuki.taskviews import (AFTER_HANDOFF_MANY, DOC_BUNDLE_LIMIT, STATUS_LABELS, WORK_FILES_LIMIT, DirStat, TaskDetail, TaskFileItem,
                               TaskRow, TaskSessionItem)
+from tsuzuki.taskversions import SectionDiff, VersionItem
 from tsuzuki.taskwrite import short_name_of
 from tsuzuki.ui_render import (Attr, _attrs, _badges, _button, _e, _filter_row, _join, _mtime, _n, _period, _size,
                                 _tilde, live_badge)
@@ -33,9 +35,14 @@ STATUS_HEADS = {"open": "進行中と待ち", "done": "完了", "all": "すべ�
 GROUPS = ("active", "waiting", "done")  # 一覧の見出しの順
 HOW_LABELS = {"vscode": "VS Code", "vscode-terminal": "VS Code のターミナル", "terminal": "Terminal", "copy": "コピー"}
 FROM_PR = "PR の記録から"
+PR_SAID = "番号なし（本人の入力から）"  # 本人の入力からだけ分かった PR
+STAGE_TO_PR = "段階を PR にする"
 NO_CURRENT = "task.md に現在地がありません"  # taskviews の注意と同じ文。現在地の枠の中に添える
 NOT_IN_LEDGER = "台帳にない資料はコピーできません"
 NOT_INDEXED = "task.md はまだ台帳に入っていません"
+DOC_CONVERSATION = "この資料で新しい会話"
+DOC_PROMPT_DEFAULT = "@{doc} を読んで、書かれている作業を進めてください。"  # config.Config.doc_conversation_prompt と同じ
+CLEANUP_TIP = "名前が片付け候補の形（設定 cleanup_patterns）に合うファイルです。いらなければゴミ箱へ"
 DOC_BUNDLE_SHOWN = 10  # 共通の資料とほかの場所の資料を、初めに見せる数（残りは「ほか N件を出す」で開く）
 _PR_NUMBER = re.compile(r"/(\d+)/?$")
 _LINK_SCHEMES = ("http://", "https://")
@@ -75,6 +82,8 @@ class CardPrep:
     note: str = ""
     stale: Tuple[str, ...] = ()
     rule_line: str = ""
+    readme_missing: Tuple[str, ...] = ()  # 古い README にない節の名前（「## 」を除く）
+    stale_skills: Tuple[str, ...] = ()  # 古いスキルの SKILL.md（表示用のパス）
 
 
 def _card_prep(prep: Optional[CardPrep]) -> str:
@@ -88,18 +97,22 @@ def _card_prep(prep: Optional[CardPrep]) -> str:
                       _button("置く", "btn", ("data-action", "tasks-readme"))),
         CARD_RULE: ("CLAUDE.local.md の決まり", "%s に、タスクの決まりを読む文を足します" % prep.rule_file,
                     _button("足す", "btn", ("data-action", "task-prep"), ("data-item", "rule"))),
-        CARD_SKILLS: ("スキル", "task-start・task-handoff を %s に置きます" % prep.skills_dir,
+        CARD_SKILLS: ("スキル", "task-start・task-handoff・session-recall を %s に置きます" % prep.skills_dir,
                       _button("置く", "btn", ("data-action", "task-prep"), ("data-item", "skills"))),
         CARD_ALLOW: ("書き込みの許可",
                      "%s の additionalDirectories に、タスクの置き場所を足します" % prep.allow_file,
                      _button("足す", "btn", ("data-action", "task-prep"), ("data-item", "allow"))),
     }
     stale = {
-        CARD_README: ("決まりのファイル", "%s に「作業用のファイル」の節がありません。末尾に足します" % prep.readme,
+        CARD_README: ("決まりのファイル", "%s に%sの節がありません。末尾に足します" % (
+                          prep.readme, "・".join("「%s」" % h for h in prep.readme_missing or ("作業用のファイル",))),
                       _button("足す", "btn", ("data-action", "tasks-readme"), ("data-mode", "section"))),
         CARD_RULE: ("CLAUDE.local.md の決まり", "%s に、作業用のファイルの1行を足します" % prep.rule_file,
                     _button("足す", "btn", ("data-action", "task-prep"), ("data-item", "rule"))
                     + _button("1行をコピー", "btn", ("data-action", "copy"), ("data-copy", prep.rule_line))),
+        CARD_SKILLS: ("スキル", "%s に、今の手順がありません。上書きはしないので、消してから「置く」を"
+                                "押すと、%s に今のスキルを置きます" % ("・".join(prep.stale_skills), prep.skills_dir),
+                      _button("置く", "btn", ("data-action", "task-prep"), ("data-item", "skills"))),
     }
     shown = [key for key in CARD_PREP_ORDER if key in prep.missing or key in prep.stale]
     if not shown:
@@ -192,12 +205,21 @@ def _task_row(r: TaskRow, on: bool) -> str:
     else:
         ticket = '<span class="chip tk none">チケットなし</span>'
     meta = _join([_e(r.place_label), _e(fmt_local(r.last_at)), "会話 %s" % _n(r.n_sessions) if r.n_sessions else "",
-                  _e("PR " + " ".join("#%s" % n for n in r.pr_numbers)) if r.pr_numbers else ""])
+                  _e("PR " + " ".join("#%s" % n for n in r.pr_numbers)) if r.pr_numbers else "",
+                  _after_handoff(r.after_handoff)])
     if r.live:
         meta += live_badge(r.live_label)
     return '<div%s><div class="t">%s%s%s</div><div class="m">%s</div>%s</div>' % (
         _attrs(("class", "row on" if on else "row"), ("data-task", r.name)), _e(r.title), ticket, _stage_chip(r),
         meta, _line2(r))
+
+
+def _after_handoff(n: int) -> str:
+    """引き継ぎ（task.md の updated）の後の本人の入力の数。多ければ（AFTER_HANDOFF_MANY 回から）目立たせる。"""
+    if not n:
+        return ""
+    cls = "after-handoff many" if n >= AFTER_HANDOFF_MANY else "after-handoff"
+    return '<span class="%s">引き継ぎ後 %s回</span>' % (cls, _n(n))
 
 
 def _ticket_short(ticket: str) -> str:
@@ -225,13 +247,16 @@ def _line2(r: TaskRow) -> str:
 # 右：タスクのカード
 
 def frag_task_card(d: TaskDetail, *, resume_default: str, home: Optional[str] = None,
-                   vscode_terminal: bool = False, prep: Optional[CardPrep] = None) -> str:
+                   vscode_terminal: bool = False, prep: Optional[CardPrep] = None,
+                   doc_prompt: str = DOC_PROMPT_DEFAULT) -> str:
     """タスクのカード：題と3つのボタン、段階と待ち、現在地と次の一手、待っていること・
     決めたこと・チケット・ブランチと PR、会話、資料（3つの束）、一番下の「設定を変える」と「ゴミ箱に入れる」、
     注意の順。data-mtime は task.md の更新時刻を
     そのままの精度で（repr）持ち、段階と待ちの操作がそれを送り返す。home の下のパスは ~ で出す。
     vscode_terminal は拡張 Tsuzuki Terminal を入れてあるか（入れてあれば、新しい会話のボタンが1つ増える）。
-    prep は「Claude で使う準備」（まだ整っていない項目があるときだけ、フィールドの下に畳んで出す）。"""
+    prep は「Claude で使う準備」（まだ整っていない項目があるときだけ、フィールドの下に畳んで出す）。
+    doc_prompt は資料の行の「この資料で新しい会話」の依頼の雛形（設定 doc_conversation_prompt。{doc} に資料が入る）。
+    依頼は行のボタン（data-prompt）に、開き方（data-hows）はカードに持たせ、入力欄は画面が行の下に作る。"""
     row = d.row
     boxed = [w for w in d.warnings if w == NO_CURRENT]
     notes = [w for w in d.warnings if w != NO_CURRENT]
@@ -240,12 +265,14 @@ def frag_task_card(d: TaskDetail, *, resume_default: str, home: Optional[str] = 
                   + _button("Finder で開く", "more", ("data-action", "open-task")),
                   _e(_period(_date_iso(d.created), row.last_at, days=True)),
                   "会話 %s" % _n(row.n_sessions) if row.n_sessions else ""])
+    hows = [resume_default] + (["vscode-terminal"] if vscode_terminal and resume_default != "vscode-terminal" else []) \
+        + (["copy"] if resume_default != "copy" else [])
     out = ["<div%s>" % _attrs(("class", "task-card"), ("data-task", row.name), ("data-mtime", repr(d.md_mtime)),
-                              ("data-size", d.md_size)),
+                              ("data-size", d.md_size), ("data-hows", ",".join(hows))),
            '<div class="dh"><div class="head"><h4>%s</h4><div class="meta">%s</div></div><div class="btns">%s</div>'
            '</div>' % (_e(row.title), meta, _card_buttons(d, resume_default, vscode_terminal)),
-           _steps(row, d.sections.get("待っていること")), _status_box(d, boxed), _fields(d), _card_prep(prep), _sessions(d.sessions), _documents(d, home),
-           _work_files(d, home)]
+           _steps(row, d.sections.get("待っていること"), d.stage_alias), _status_box(d, boxed), _fields(d), _versions(d), _card_prep(prep), _sessions(d.sessions), _documents(d, home, doc_prompt),
+           _work_files(d, home, doc_prompt)]
     out.append(_foot(d, home))
     out += ['<div class="notice">%s</div>' % _e(note) for note in notes]
     out.append("</div>")
@@ -280,7 +307,7 @@ def _card_buttons(d: TaskDetail, default: str, vscode_terminal: bool = False) ->
     return "".join(buttons)
 
 
-def _steps(row: TaskRow, waiting_text: Optional[str]) -> str:
+def _steps(row: TaskRow, waiting_text: Optional[str], alias: Optional[str] = None) -> str:
     """7つの段階（今の段階に cur、前の段階に done）と、待ちの付け外し（完了したタスクには出さない）。待ちの
     ボタンは、待っていることの入力欄（初めは hidden）を開く。PR の記録から段階を出しているときは、そう添える
     （押せば task.md に書く）。"""
@@ -296,7 +323,10 @@ def _steps(row: TaskRow, waiting_text: Optional[str]) -> str:
                          ("data-waiting", "false" if waiting else "true"))
     out = '<div class="steps">%s%s</div>' % ('<span class="arrow">›</span>'.join(steps), toggle)
     if row.stage_from_pr:
-        out += '<div class="note">%s「PR」と出しています。段階を押すと task.md に書きます</div>' % FROM_PR
+        out += '<div class="note">%s「PR」と出しています。%s</div>' % (FROM_PR, _button(
+            STAGE_TO_PR, "more", ("data-action", "task-stage"), ("data-stage", "PR")))
+    if alias is not None:
+        out += '<div class="note">%s</div>' % _e("task.md の段階「%s」を PR と読んでいます" % alias)
     if row.status != "done":
         out += _waiting_form(row.status == "waiting", "" if no_waiting(waiting_text) else (waiting_text or "").strip())
     return out
@@ -325,7 +355,7 @@ def _status_box(d: TaskDetail, notes: Sequence[str]) -> str:
     if current:
         when = fmt_local(d.updated_at)
         label = "現在地（task.md ・ %s に更新）" % when if when else "現在地（task.md）"
-        out.append('<div class="lab">%s</div>%s' % (_e(label), _markdown(current)))
+        out.append('<div class="lab">%s%s</div>%s' % (_e(label), _long_mark(d, "現在地"), _markdown(current)))
     if current or following:
         out.append('<div class="lab">次の一手</div>%s' % (_markdown(following) if following
                                                           else '<div class="none">なし</div>'))
@@ -344,22 +374,61 @@ def _fields(d: TaskDetail) -> str:
     waiting = d.sections.get("待っていること")
     decided = (d.sections.get("決めたこと") or "").strip()
     tickets = " ・ ".join((_link(label, url) if url else "") or _e(label) for label, url in d.ticket_links)
-    prs = " ".join(_link(_pr_label(url), url) or _e(url) for url in d.prs)
+    prs = " ".join(_link(_pr_label(url), url) or _e(_pr_label(url)) for url in d.prs)
+    if not prs and d.pr_said:
+        prs = _e("PR " + PR_SAID)
     branch_pr = _join([_e(d.branch or "ブランチなし"), prs or "PR なし"])
     return "".join((
         _field("待っていること", "" if no_waiting(waiting) else _markdown(waiting.strip())),
-        _field("決めたこと", _markdown(decided) if decided else ""),
+        _field("決めたこと", _markdown(decided) if decided else "", mark=_long_mark(d, "決めたこと")),
         _field("チケット", tickets, empty="チケットなし"),
-        _field("ブランチ・PR", branch_pr if d.branch or d.prs else "", empty="ブランチなし ・ PR なし")))
+        _field("ブランチ・PR", branch_pr if d.branch or d.prs or d.pr_said else "", empty="ブランチなし ・ PR なし")))
 
 
-def _field(label: str, value_html: str, *, empty: str = "なし") -> str:
+def _field(label: str, value_html: str, *, empty: str = "なし", mark: str = "") -> str:
     if not value_html:
-        return '<div class="kv"><div class="k">%s</div><div class="v none">%s</div></div>' % (label, _e(empty))
-    return '<div class="kv"><div class="k">%s</div><div class="v">%s</div></div>' % (label, value_html)
+        return '<div class="kv"><div class="k">%s%s</div><div class="v none">%s</div></div>' % (label, mark, _e(empty))
+    return '<div class="kv"><div class="k">%s%s</div><div class="v">%s</div></div>' % (label, mark, value_html)
 
 
-def _documents(d: TaskDetail, home: Optional[str]) -> str:
+def _long_mark(d: TaskDetail, name: str) -> str:
+    """欄が長すぎる（taskversions.LONG_SECTION_CHARS 字を超える）ときの印。"""
+    n = dict(d.long_sections).get(name)
+    return '<span class="long">%s</span>' % _e("長い（%s字）" % _n(n)) if n else ""
+
+
+def _versions(d: TaskDetail) -> str:
+    """畳んだ「前の版との違い」：版を選ぶ欄と、選んだ版（初めは最新）とその前の版との、見出しごとの違い。
+    版が2つ以上あるときだけ出す。"""
+    if len(d.versions) < 2 or d.version_diff is None:
+        return ""
+    options = "".join("<option%s>%s</option>" % (
+        _attrs(("value", v.id), *([("selected", "")] if i == 0 else [])),
+        _e("%s の版%s" % (fmt_local(v.saved_at) or v.saved_at, "（最新）" if i == 0 else "")))
+        for i, v in enumerate(d.versions[:-1]))  # 一番古い版は、前の版がないので選べない
+    return ('<details class="md-diff"><summary>前の版との違い</summary>'
+            '<label class="md-version-pick">版 <select%s>%s</select></label><div class="md-diff-body">%s</div>'
+            '</details>' % (_attrs(("class", "md-version"), ("data-task", d.row.name)), options,
+                            frag_task_diff(*d.version_diff)))
+
+
+def frag_task_diff(this: VersionItem, prev: Optional[VersionItem], diffs: Sequence[SectionDiff]) -> str:
+    """版（this）と前の版（prev）との、見出しごとの足した行（＋）と消した行（−）。"""
+    if prev is None:
+        return '<div class="none">前の版がありません</div>'
+    head = '<div class="diff-when">%s</div>' % _e("%s の版と、その前（%s）の版との違い" % (
+        fmt_local(this.saved_at) or this.saved_at, fmt_local(prev.saved_at) or prev.saved_at))
+    if not diffs:
+        return head + '<div class="none">空の行のほかに違いはありません</div>'
+    parts = [head]
+    for sec in diffs:
+        lines = ['<div class="diff-del">%s</div>' % _e("− " + line) for line in sec.removed]
+        lines += ['<div class="diff-add">%s</div>' % _e("＋ " + line) for line in sec.added]
+        parts.append('<div class="diff-sec"><div class="diff-h">%s</div>%s</div>' % (_e(sec.heading), "".join(lines)))
+    return "".join(parts)
+
+
+def _documents(d: TaskDetail, home: Optional[str], doc_prompt: str = DOC_PROMPT_DEFAULT) -> str:
     """資料の束：印を付けた資料・このタスクのフォルダー（サブフォルダーは畳む）・共通の資料・ほかの場所の資料
     （どちらも初めは DOC_BUNDLE_SHOWN 件）。見出しに、選んだ資料の @ をまとめてコピーするボタン。"""
     root = os.path.dirname(d.path)
@@ -371,11 +440,11 @@ def _documents(d: TaskDetail, home: Optional[str]) -> str:
         copy_col = any(_is_other(item, d.path, root) for item in d.pinned)
         out.append(_fold("印を付けた資料", len(d.pinned)))
         out += [_doc_row(item, _place_name(item, d.path, root, home), home, pinned=True, copy_col=copy_col,
-                         copy_to_task=_is_other(item, d.path, root)) for item in d.pinned]
+                         copy_to_task=_is_other(item, d.path, root), prompt=doc_prompt) for item in d.pinned]
     if d.folder_files:
         out.append(_fold("このタスクのフォルダー", len(d.folder_files)))
         out += _tree(d, d.folder_files, d.doc_dirs, "doc", lambda item: _doc_row(
-            item, os.path.basename(item.rel_path), home, label=item.rel_path))
+            item, os.path.basename(item.rel_path), home, label=item.rel_path, prompt=doc_prompt))
     bundles = (("共通の資料", "shared", d.shared_docs, lambda item: os.path.relpath(item.path, root), d.shared_total,
                 False),
                ("ほかの場所の資料", "other", d.other_docs, lambda item: _tilde(item.path, home) if home else item.path,
@@ -384,7 +453,8 @@ def _documents(d: TaskDetail, home: Optional[str]) -> str:
         if not items:
             continue
         out.append(_fold(heading, bundle_total))
-        rows = [_doc_row(item, shown(item), home, copy_col=copy_to_task, copy_to_task=copy_to_task) for item in items]
+        rows = [_doc_row(item, shown(item), home, copy_col=copy_to_task, copy_to_task=copy_to_task, prompt=doc_prompt)
+                for item in items]
         note = ""
         if bundle_total > len(items):  # 共通の資料とほかの場所の資料は、新しい順に上限まで
             note = ('<div class="listnote">新しい順に%s件まで並べています（ほか %s件）</div>'
@@ -472,7 +542,7 @@ def _file_name(text: str, tags: str = "") -> str:
 
 
 def _doc_row(item: TaskFileItem, name: str, home: Optional[str], *, label: Optional[str] = None, pinned: bool = False,
-             copy_col: bool = False, copy_to_task: bool = False) -> str:
+             copy_col: bool = False, copy_to_task: bool = False, prompt: str = DOC_PROMPT_DEFAULT) -> str:
     """資料の行：選ぶ欄・@・印（☆ / ★）・種類・題・ファイル名・関わり・更新日時・大きさ（copy_col なら最後に
     「タスクへコピー」の列。copy_to_task でない行は空ける）。name はファイル名の列の文字、label は読み上げの名前
     （省けば name）。冒頭は題の title に入れる。見つからない資料は、選ぶ欄と @ を止め、開けなくする。"""
@@ -486,7 +556,7 @@ def _doc_row(item: TaskFileItem, name: str, home: Optional[str], *, label: Optio
     pin = _pin_button(item.path, label, pinned)
     states = (["見つかりません"] if item.missing else []) + (["コピー済み"] if copy_to_task and item.copied else [])
     tags = "".join('<span class="tag %s">%s</span>' % ("missing" if state == "見つかりません" else "copied", state)
-                   for state in states)
+                   for state in states) + _cleanup(item, label) + _doc_conv(item, label, prompt)
     tip = "\n".join(t for t in [item.title, _tilde(item.path, home) if home else item.path, item.excerpt] + states if t)
     pairs = [("class", "p")] + ([("data-doc", item.doc_id)] if item.doc_id is not None and not item.missing else [])
     title = '<span%s><span class="tt">%s</span>%s</span>' % (
@@ -500,6 +570,26 @@ def _doc_row(item: TaskFileItem, name: str, home: Optional[str], *, label: Optio
             tail = _button("タスクへコピー", "cp", *attrs, disabled=item.missing or item.doc_id is None)
     return '<div class="doc dc%s">%s%s%s<span class="ty">%s</span>%s%s%s</div>' % (
         " cpy" if copy_col else "", pick, at, pin, _e(item.kind_label), title, _file_meta(item), tail)
+
+
+def _cleanup(item: TaskFileItem, label: str) -> str:
+    """片付け候補の印と「ゴミ箱へ」（押すと確かめてから、そのファイルだけをゴミ箱へ動かす）。候補でなければ空。"""
+    if not item.cleanup or item.missing:
+        return ""
+    confirm = "「%s」をゴミ箱に入れます。" % label
+    return '<span class="tag cleanup" title="%s">片付け候補</span>%s' % (
+        _e(CLEANUP_TIP), _button("ゴミ箱へ", "trash-file", ("data-action", "task-file-trash"), ("data-path", item.path),
+                                 ("data-confirm", confirm), ("aria-label", "ゴミ箱へ：" + label)))
+
+
+def _doc_conv(item: TaskFileItem, label: str, template: str) -> str:
+    """「この資料で新しい会話」（押すと行の下に、依頼とモデルの入力欄を出す）。依頼の初めの文は、雛形の {doc} に
+    この資料を入れたもの（resume.doc_prompt。@ の形もここで作る）。見つからないファイルには出さない。"""
+    if item.missing:
+        return ""
+    return _button(DOC_CONVERSATION, "doc-conv", ("data-action", "doc-conversation"), ("data-path", item.path),
+                   ("data-prompt", doc_prompt(template, item.path)),
+                   ("aria-label", "%s：%s" % (DOC_CONVERSATION, label)))
 
 
 def _pin_button(path: str, label: str, pinned: bool) -> str:
@@ -516,7 +606,7 @@ def _file_meta(item: TaskFileItem) -> str:
         _e(item.relation or ""), _e(_mtime(item.mtime)), _e(_size(item.size)))
 
 
-def _work_files(d: TaskDetail, home: Optional[str]) -> str:
+def _work_files(d: TaskDetail, home: Optional[str], doc_prompt: str = DOC_PROMPT_DEFAULT) -> str:
     """作業用のファイルの段：印を付けたファイル（付けた順）、このタスクのフォルダー（直下のファイル（新しい順）、
     フォルダーの行（名前順、中は閉じた箱））。資料の段と同じく、見出しの数を足すと段の数になる。ないとき、
     フォルダーを読む上限で切ってもいないときは出さない。"""
@@ -525,11 +615,11 @@ def _work_files(d: TaskDetail, home: Optional[str]) -> str:
     out = ['<div class="sec">作業用のファイル %s</div>' % _n(d.work_total)]
     if d.work_pinned:
         out.append(_fold("印を付けたファイル", len(d.work_pinned)))
-        out += [_work_row(item, home, pinned=True, label=item.rel_path) for item in d.work_pinned]
+        out += [_work_row(item, home, pinned=True, label=item.rel_path, prompt=doc_prompt) for item in d.work_pinned]
     rest = d.work_total - len(d.work_pinned)  # 印の束を除いた、並びの全部の数（300件で切る前）
     if d.work_files:
         out.append(_fold("このタスクのフォルダー", rest))
-    out += _tree(d, d.work_files, d.work_dirs, "work", lambda item: _work_row(item, home))
+    out += _tree(d, d.work_files, d.work_dirs, "work", lambda item: _work_row(item, home, prompt=doc_prompt))
     if rest > len(d.work_files):
         out.append('<div class="listnote">新しい順に%s件まで並べています（ほか %s件）</div>'
                    % (_n(WORK_FILES_LIMIT), _n(rest - len(d.work_files))))
@@ -538,7 +628,8 @@ def _work_files(d: TaskDetail, home: Optional[str]) -> str:
     return "".join(out)
 
 
-def _work_row(item: TaskFileItem, home: Optional[str], *, pinned: bool = False, label: Optional[str] = None) -> str:
+def _work_row(item: TaskFileItem, home: Optional[str], *, pinned: bool = False, label: Optional[str] = None,
+              prompt: str = DOC_PROMPT_DEFAULT) -> str:
     """作業用のファイルの行：選ぶ欄・@・印（☆ / ★）・拡張子・名前（押すと開く）・関わり・更新日時・大きさ。
     label があれば名前の列にそれ（フォルダーの部分つき。印の束はフォルダーの木の外に並ぶため）を出す。
     見つからないファイルは、選ぶ欄と @ を止め、開けなくする（印は外せる）。"""
@@ -554,7 +645,8 @@ def _work_row(item: TaskFileItem, home: Optional[str], *, pinned: bool = False, 
     if not item.missing:
         pairs += [("data-doc", item.doc_id)] if item.doc_id is not None else [("data-file", item.rel_path)]
     pairs.append(("title", _tilde(item.path, home) if home else item.path))
-    tags = '<span class="tag missing">見つかりません</span>' if item.missing else ""
+    tags = ('<span class="tag missing">見つかりません</span>' if item.missing else "") + _cleanup(item, name) \
+        + _doc_conv(item, name, prompt)
     return '<div class="doc wk">%s%s%s<span class="ty">%s</span><span%s>%s</span>%s</div>' % (
         pick, at, _pin_button(item.path, name, pinned), _e(item.ext.lstrip(".").upper()), _attrs(*pairs),
         _file_name(name, tags), _file_meta(item))
@@ -691,7 +783,7 @@ def _link(label: str, url: Optional[str]) -> str:
 
 
 def _pr_label(url: str) -> str:
-    m = _PR_NUMBER.search(url)
+    m = _PR_NUMBER.search(url) or re.fullmatch(r"#([0-9]+)", url)
     return "PR #%s" % m.group(1) if m else url
 
 

@@ -6,9 +6,9 @@
 
 // qdays・role・order は検索の期間・発言者・並び順（一覧の期間 days とは別。検索の既定は、すべて・新しい順）。
 // task と status はタスクの表示の、選んだタスク（フォルダー名）と状況の絞り込み（t は会話のターンに使っている）。
-// f はタスクの表示で開いた作業用のファイル（タスクのフォルダーからの相対パス）
-const HASH_KEYS = ["v", "p", "s", "q", "i", "t", "c", "d", "k", "days", "h", "qdays", "role", "order", "task", "status",
-  "cq", "f"];
+// f はタスクの表示で開いた作業用のファイル（タスクのフォルダーからの相対パス）。fk は「分岐元も並べる」
+const HASH_KEYS = ["v", "p", "s", "q", "i", "t", "c", "d", "k", "days", "h", "fk", "qdays", "role", "order", "task",
+  "status", "cq", "f"];
 const VIEWS = ["tasks", "sessions", "docs"];
 const STATUSES = ["", "done", "all"]; // 状況の絞り込み。"" は進行中と待ち（既定）
 const NO_PLACE = "0"; // タスクの表示の「場所なし」（台帳の場所の ID は 1 から）
@@ -255,6 +255,7 @@ applyLayout(); // 表示と同じく、できるだけ早く
 const CSRF = metaContent("tsuzuki-csrf");
 const RESUME_DEFAULT = metaContent("tsuzuki-resume-default") || "vscode";
 const HEADLESS_DEFAULT = metaContent("tsuzuki-headless-in-list") === "1" ? "1" : "0";
+const FORKS_DEFAULT = metaContent("tsuzuki-forks-in-list") === "1" ? "1" : "0";
 // # に表示がないときの表示（タスクが1つ以上あればタスク、なければセッション）
 const DEFAULT_VIEW = metaContent("tsuzuki-has-tasks") === "1" ? "tasks" : "sessions";
 
@@ -279,6 +280,7 @@ const ui = {
   optsSlot: byId("opts-slot"),
   listOpts: byId("list-opts"),
   headless: byId("opt-headless"),
+  forks: byId("opt-forks"),
   days: byId("opt-days"),
   qdays: byId("opt-qdays"),
   role: byId("opt-role"),
@@ -327,6 +329,7 @@ let findComposing = false; // 中を探す欄で、日本語を変換してい�
 let convComposing = false; // 会話の中の検索の欄で、日本語を変換している途中
 let revealedKey = ""; // 一覧で最後に見える所へ動かした選択
 const expanded = new Set(); // 子の一覧を開いている親のセッション
+const forksOpen = new Set(); // 畳んだ分岐元を開いている行のセッション
 let writing = false; // タスクに書く操作を送っている途中（続けて押しても、2つ目は送らない）
 let writeSlow = false; // 送っている書く操作の答えが WRITE_WAIT_MS を過ぎても来ていない
 let toastWaits = false; // 知らせに出ているのが、答えを待っている知らせ（時間で消さない）
@@ -364,7 +367,7 @@ function normalize(raw) {
   if (!isWorkPath(st.f)) st.f = ""; // 形だけを見る（並ぶファイルかは、サーバーがフォルダーを読み直して決める）
   // # に表示がなければ既定の表示。ただし v を書かない # （選んだセッション・資料や検索の語、一覧の
   // 期間・ヘッドレスを持つ）は、これまでどおりセッションの表示で開く。days と h は既定の値を入れる前に見る
-  if (!VIEWS.includes(st.v)) st.v = !st.task && (st.s || st.d || st.q || st.days || st.h) ? "sessions" : DEFAULT_VIEW;
+  if (!VIEWS.includes(st.v)) st.v = !st.task && (st.s || st.d || st.q || st.days || st.h || st.fk) ? "sessions" : DEFAULT_VIEW;
   // タスクの表示には検索がない。検索の語があればセッションの表示で探す
   if (st.v === "tasks" && st.q) st.v = "sessions";
   if (st.v === "tasks") {
@@ -391,6 +394,7 @@ function normalize(raw) {
   if (!st.q) st.i = "";
   st.days = DAY_CHOICES.includes(st.days) ? st.days : DEFAULT_DAYS;
   st.h = st.h === "1" || st.h === "0" ? st.h : HEADLESS_DEFAULT;
+  st.fk = st.fk === "1" || st.fk === "0" ? st.fk : FORKS_DEFAULT;
   st.qdays = DAY_CHOICES.includes(st.qdays) ? st.qdays : "all";
   st.role = ROLES.includes(st.role) ? st.role : "";
   st.order = st.order === "count" ? "count" : "recent";
@@ -402,7 +406,7 @@ function toHash(st) {
   for (const key of HASH_KEYS) {
     const value = st[key];
     const isDefault = (key === "v" && value === DEFAULT_VIEW) || (key === "days" && value === DEFAULT_DAYS)
-      || (key === "h" && value === HEADLESS_DEFAULT) || (key === "qdays" && value === "all")
+      || (key === "h" && value === HEADLESS_DEFAULT) || (key === "fk" && value === FORKS_DEFAULT) || (key === "qdays" && value === "all")
       || (key === "order" && value === "recent");
     if (value && !isDefault) params.set(key, value);
   }
@@ -526,6 +530,7 @@ function syncChrome(st) {
   if (document.activeElement !== ui.q && ui.q.value.trim() !== st.q) ui.q.value = st.q;
   syncClear();
   ui.headless.checked = st.h === "1";
+  ui.forks.checked = st.fk === "1";
   ui.days.value = st.days;
   ui.qdays.value = st.qdays;
   ui.role.value = st.role;
@@ -565,7 +570,7 @@ function listUrl(st) {
   if (st.v === "tasks") return "/frag/tasks" + query({ status: st.status, place: st.p });
   if (st.v === "docs") return "/frag/docs" + query({ kind: st.k, place: st.p, q: st.q });
   if (st.q) return "/frag/search" + query(searchParams(st));
-  return "/frag/list" + query({ place: st.p, days: st.days, headless: st.h });
+  return "/frag/list" + query({ place: st.p, days: st.days, headless: st.h, forks: st.fk });
 }
 
 function leftUrl(st) {
@@ -690,6 +695,7 @@ const afterSwap = {
       reopenChildren();
     } else {
       expanded.clear();
+      forksOpen.clear();
       ui.list.scrollTop = 0;
     }
     markSelection(refreshed ? "" : "always");
@@ -734,9 +740,9 @@ function isSelectable(row) {
 }
 
 function selectableRows() {
-  // 入力履歴の行（.row.hist）は開く先がないので選ばない
+  // 入力履歴の行（.row.hist）は開く先がないので選ばない。畳んだ分岐元（閉じた .forks の中）も選ばない
   const selector = state.v === "tasks" ? ".row[data-task]" : ".row[data-session], .row[data-doc]";
-  return Array.from(ui.list.querySelectorAll(selector)).filter(isSelectable);
+  return Array.from(ui.list.querySelectorAll(selector)).filter((row) => isSelectable(row) && !row.closest("[hidden]"));
 }
 
 function findRow(attribute, value) {
@@ -1182,6 +1188,7 @@ const ACTIONS = {
   "hit": (button) => moveHit(button),
   "children": (button) => toggleRows(button, "children-" + button.dataset.session,
     "/frag/children/" + encodeURIComponent(button.dataset.session)),
+  "forks": (button) => toggleForks(button),
   "orphans": (button) => toggleRows(button, "orphans-" + button.dataset.place,
     "/frag/orphans/" + encodeURIComponent(button.dataset.place)),
   "open-doc": (button) => act("/api/open", { doc_id: Number(button.dataset.doc), how: button.dataset.how }),
@@ -1211,6 +1218,9 @@ const ACTIONS = {
     doc_id: Number(button.dataset.doc) }),
   "copy-picked": (button) => copyPicked(button),
   "task-pin": (button) => pinDoc(button),
+  "task-file-trash": (button) => trashTaskFile(button),
+  "doc-conversation": (button) => toggleDocConversation(button),
+  "doc-conversation-start": (button) => startDocConversation(button),
   "dir-toggle": (row) => toggleDir(row),
   "bundle-more": (button) => toggleMore(button),
   "new-task": () => openNewTask(),
@@ -1432,8 +1442,46 @@ async function toggleRows(button, boxId, base) {
   refindIfOpen();
 }
 
-// 一覧を取り直したあと、開いていた子の一覧を開き直す
+// タスクのカードの「前の版との違い」で版を選んだら、その版と前の版との違いに入れ替える
+function onChange(event) {
+  const target = event.target;
+  if (target instanceof HTMLSelectElement && target.classList.contains("md-version")) showVersionDiff(target);
+}
+
+async function showVersionDiff(select) {
+  const box = select.closest(".md-diff");
+  const body = box ? box.querySelector(".md-diff-body") : null;
+  if (!body || !isTaskName(select.dataset.task || "")) return;
+  const text = await fetchText("/frag/task-diff/" + encodeURIComponent(select.dataset.task) + query({ v: select.value }));
+  if (text === null || !body.isConnected) return;
+  body.innerHTML = text; // 断片はサーバーがエスケープ済み
+}
+
+// 行の下に畳んだ分岐元を開く・閉じる（行はもう一覧の中にあり、取りには行かない）
+function toggleForks(button) {
+  const box = document.getElementById("forks-" + button.dataset.session);
+  if (!box) return;
+  box.hidden = !box.hidden;
+  button.setAttribute("aria-expanded", String(!box.hidden));
+  if (box.hidden) forksOpen.delete(button.dataset.session);
+  else forksOpen.add(button.dataset.session);
+  markSelection("");
+  refindIfOpen();
+}
+
+// 一覧を取り直したあと、開いていた分岐元と子の一覧を開き直す
 async function reopenChildren() {
+  for (const owner of Array.from(forksOpen)) {
+    const box = document.getElementById("forks-" + owner);
+    const button = Array.from(ui.list.querySelectorAll(".kids[data-action='forks']"))
+      .find((b) => b.dataset.session === owner);
+    if (!box || !button) {
+      forksOpen.delete(owner);
+      continue;
+    }
+    box.hidden = false;
+    button.setAttribute("aria-expanded", "true");
+  }
   for (const parent of Array.from(expanded)) {
     const box = document.getElementById("children-" + parent);
     const button = Array.from(ui.list.querySelectorAll(".kids")).find((b) => b.dataset.session === parent);
@@ -2048,6 +2096,7 @@ function cancelForm(button) {
   const form = button.closest("form");
   if (!form) return;
   if (form.id === "task-settings") load("detail", detailUrl(state), true);
+  else if (form.classList.contains("doc-conv-form")) form.remove(); // 画面が作った欄は、閉じたら消す
   else form.hidden = true;
 }
 
@@ -2236,6 +2285,93 @@ async function startConversation(button) {
   else toast(answer.message);
 }
 
+// 「この資料で新しい会話」：行の下に、依頼（ボタンの data-prompt。書き換えられる）・モデル・
+// 開き方のボタンの欄を作る（もう一度押すか「閉じる」で消す）。欄はサーバーの断片ではなく、ここで作る
+const DOC_HOW_LABELS = { "vscode": "VS Code", "vscode-terminal": "VS Code のターミナル", "terminal": "Terminal",
+  "copy": "コマンドをコピー" };
+const DOC_MODELS = [["", "指定しない"], ["sonnet", "sonnet"], ["opus", "opus"], ["haiku", "haiku"]];
+const DOC_PROMPT_MAX = 2000;
+
+function toggleDocConversation(button) {
+  const card = button.closest(".task-card");
+  const row = button.closest(".doc");
+  if (!card || !row) return;
+  const next = row.nextElementSibling;
+  if (next && next.classList.contains("doc-conv-form")) {
+    next.remove();
+    return;
+  }
+  const form = document.createElement("form");
+  form.className = "doc-conv-form";
+  form.dataset.path = button.dataset.path;
+  const label = (text, field) => {
+    const box = document.createElement("label");
+    const span = document.createElement("span");
+    span.textContent = text;
+    box.append(span, field);
+    return box;
+  };
+  const input = document.createElement("input");
+  input.name = "prompt";
+  input.type = "text";
+  input.maxLength = DOC_PROMPT_MAX;
+  input.value = button.dataset.prompt || ""; // 初めの依頼はサーバーが作る（@ の形も）
+  const select = document.createElement("select");
+  select.name = "model";
+  for (const [value, text] of DOC_MODELS) select.add(new Option(text, value));
+  const buttons = document.createElement("div");
+  buttons.className = "btns";
+  for (const how of (card.dataset.hows || "").split(",").filter((h) => h in DOC_HOW_LABELS)) {
+    const go = document.createElement("button");
+    go.type = "button";
+    go.className = "btn";
+    go.dataset.action = "doc-conversation-start";
+    go.dataset.how = how;
+    go.textContent = DOC_HOW_LABELS[how];
+    buttons.append(go);
+  }
+  const close = document.createElement("button");
+  close.type = "button";
+  close.className = "btn";
+  close.dataset.action = "form-cancel";
+  close.textContent = "閉じる";
+  buttons.append(close);
+  const note = document.createElement("div");
+  note.className = "tiny";
+  note.textContent = "VS Code のパネルでは、モデルを選べません";
+  form.append(label("依頼", input), label("モデル", select), buttons, note);
+  row.after(form);
+  input.focus();
+}
+
+async function startDocConversation(button) {
+  const card = button.closest(".task-card");
+  const form = button.closest(".doc-conv-form");
+  if (!card || !form || busyWriting()) return;
+  const how = button.dataset.how;
+  const body = { task: card.dataset.task, path: form.dataset.path, how: how, prompt: form.elements.prompt.value,
+    model: form.elements.model.value };
+  writing = true;
+  let answer;
+  try {
+    answer = await postWrite("/api/task-doc-conversation", body);
+  } finally {
+    writing = false;
+  }
+  if (!answer) return;
+  if (answer.ok && how === "copy" && answer.command) copyText(answer.command);
+  else toast(answer.message);
+  if (answer.ok) form.remove();
+}
+
+// 片付け候補のファイルを1つゴミ箱へ（確かめてから）。動かしたら、カードと一覧を取り直す
+function trashTaskFile(button) {
+  const card = button.closest(".task-card");
+  if (!card || busyWriting()) return;
+  const body = { task: card.dataset.task, path: button.dataset.path };
+  askToContinue(button.dataset.confirm, () => sendTask("/api/task-file-trash", body));
+}
+
 // 「ゴミ箱に入れる」：確かめてから、タスクのフォルダーをゴミ箱へ動かす。動かせたら一覧に戻る
 function trashTask(button) {
   const card = button.closest(".task-card");
@@ -2290,6 +2426,8 @@ function onSubmit(event) {
   } else if (form.id === "tasks-root") {
     event.preventDefault();
     saveTasksRoot(form, false);
+  } else if (form.classList.contains("doc-conv-form")) {
+    event.preventDefault(); // Enter で送らない（開き方はボタンで選ぶ）
   }
 }
 
@@ -3034,6 +3172,7 @@ function localTime(iso) {
 const narrowWindow = window.matchMedia("(max-width: 1199.98px)");
 
 document.addEventListener("click", onClick);
+document.addEventListener("change", onChange);
 document.addEventListener("auxclick", onAuxClick);
 ui.tabs.addEventListener("click", onTabClick);
 ui.tabs.addEventListener("pointerdown", onTabPointerDown);
@@ -3074,6 +3213,7 @@ ui.placeSelect.addEventListener("change", () => choosePlace(ui.placeSelect.value
 ui.kindSelect.addEventListener("change", () => go({ k: ui.kindSelect.value, d: "" }, true));
 ui.statusSelect.addEventListener("change", () => chooseStatus(ui.statusSelect.value));
 ui.headless.addEventListener("change", () => go({ h: ui.headless.checked ? "1" : "0" }, false));
+ui.forks.addEventListener("change", () => go({ fk: ui.forks.checked ? "1" : "0" }, false));
 ui.days.addEventListener("change", () => go({ days: ui.days.value }, false));
 ui.qdays.addEventListener("change", () => refine({ qdays: ui.qdays.value }));
 ui.role.addEventListener("change", () => refine({ role: ui.role.value }));
