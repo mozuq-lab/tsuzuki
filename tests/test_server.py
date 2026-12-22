@@ -917,7 +917,8 @@ class ServerTest(ServerCase):
     def test_status_fields(self):
         st = self.status()
         self.assertEqual(sorted(st), ["counts", "errors", "format_warning", "indexing", "last_update_at", "now",
-                                      "source_warning"])
+                                      "source_warning", "task_current"])
+        self.assertIsNone(st["task_current"])  # 今のタスクを選んでいない
         self.assertEqual(st["now"]["turn"], 0)
         self.assertRegex(st["last_update_at"], r"^\d{4}-\d\d-\d\dT")
         self.assertEqual(st["counts"], {"interactive": 1, "headless": 2, "documents": 2})
@@ -2242,6 +2243,84 @@ class TaskServerTest(ServerCase):
         self.assertEqual(r.json()["message"], "待ちを解きました")
         self.assertIn("waiting: false\n", self.text())
         self.assertIn('<div class="grp">進行中 2</div>', self.frag("/frag/tasks"))
+
+    def test_subtasks_from_the_card(self):
+        write_file(self.task_md, (TASK_MD % self.proj) + "\n## サブタスク\n\n- [ ] 調べる\n- [ ] 作る\n")
+        self.reindex(tasks_root=Path(self.tasks_root))
+        card = self.frag("/frag/task/2026-11-20-a")
+        self.assertIn('data-sub="1" data-text="作る"', card)
+        stamp = self.card_stamp(card)
+        r = self.action("/api/task-subtask", {"task": "2026-11-20-a", "op": "state", "index": 1, "state": "doing",
+                                              "text": "作る", "mtime": stamp[0], "size": stamp[1]})
+        self.assertEqual(r.json(), {"ok": True, "needs_confirm": False, "message": "サブタスクを「進行中」にしました"})
+        self.assertTrue(self.text().endswith("## サブタスク\n\n- [ ] 調べる\n- [/] 作る\n"))
+        # 書いた後のカードの時刻と大きさで、続けて足せる。一覧の行とボードの札にも進み具合が出る
+        stamp = self.card_stamp(self.frag("/frag/task/2026-11-20-a"))
+        r = self.action("/api/task-subtask", {"task": "2026-11-20-a", "op": "add", "text": " 試す ", "mtime": stamp[0],
+                                              "size": stamp[1]})
+        self.assertEqual(r.json(), {"ok": True, "needs_confirm": False, "message": "サブタスクを足しました"})
+        self.assertTrue(self.text().endswith("- [/] 作る\n- [ ] 試す\n"))
+        self.assertIn('<span class="subp">サブタスク 0/3</span>', self.frag("/frag/tasks"))
+        self.assertIn('<div class="bn">▶ 作る</div>', self.frag("/frag/task-board"))
+        # 古い時刻と大きさ、画面に出したときと違う文では書かない
+        before = self.text()
+        r = self.action("/api/task-subtask", {"task": "2026-11-20-a", "op": "state", "index": 0, "state": "done",
+                                              "text": "調べる", "mtime": stamp[0], "size": stamp[1]})
+        self.assertEqual(r.json(), {"ok": False, "needs_confirm": False, "message": CHANGED})
+        stamp = self.card_stamp(self.frag("/frag/task/2026-11-20-a"))
+        r = self.action("/api/task-subtask", {"task": "2026-11-20-a", "op": "state", "index": 0, "state": "done",
+                                              "text": "作る", "mtime": stamp[0], "size": stamp[1]})
+        self.assertEqual(r.json(), {"ok": False, "needs_confirm": False, "message": CHANGED})
+        r = self.action("/api/task-subtask", {"task": "2026-11-20-a", "op": "add", "text": "一行目\n二行目",
+                                              "mtime": stamp[0], "size": stamp[1]})
+        self.assertEqual(r.json()["message"], "サブタスクに改行や制御文字は使えません")
+        self.assertEqual(self.text(), before)
+
+    def test_subtask_requests_are_checked(self):
+        st = os.stat(self.task_md)
+        good = {"task": "2026-11-20-a", "mtime": st.st_mtime, "size": st.st_size, "text": "x"}
+        for body in (dict(good, op="move"), dict(good, op=1), dict(good, op="state", index="0", state="done"),
+                     dict(good, op="state", index=-1, state="done"), dict(good, op="state", index=0, state="later"),
+                     dict(good, op="state", index=True, state="done"), dict(good, op="add", text=None),
+                     {"task": "2026-11-20-a", "op": "add", "text": "x"}):
+            with self.subTest(body=body):
+                self.assertEqual(self.action("/api/task-subtask", body).status, 400)
+        r = self.action("/api/task-subtask", dict(good, task="nope", op="add"))
+        self.assertEqual(r.json(), {"ok": False, "needs_confirm": False, "message": "台帳にないタスクです"})
+        self.assertEqual(self.text(), TASK_MD % self.proj)
+
+    def test_the_current_task(self):
+        self.assertIsNone(self.get("/api/status", cookie=True).json()["task_current"])
+        r = self.action("/api/task-current", {"task": "2026-11-20-a", "on": True})
+        self.assertEqual(r.json(), {"ok": True, "needs_confirm": False, "message": "今のタスクにしました"})
+        self.assertEqual(self.get("/api/status", cookie=True).json()["task_current"],
+                         {"name": "2026-11-20-a", "title": "ログインのセッション切れを延ばす", "status": "open"})
+        listing = self.frag("/frag/tasks")
+        self.assertIn('<div class="grp cur">今のタスク</div><div class="row" data-task="2026-11-20-a"', listing)
+        self.assertIn('data-action="task-current" data-on="false"', self.frag("/frag/task/2026-11-20-a"))
+        self.assertIn('<span class="star" title="今のタスク">★</span>', self.frag("/frag/task-board"))
+        # 外すのは、今のタスクがそのタスクのときだけ
+        self.action("/api/task-current", {"task": "2026-11-22-ログイン", "on": "false"})
+        self.assertEqual(self.get("/api/status", cookie=True).json()["task_current"]["name"], "2026-11-20-a")
+        r = self.action("/api/task-current", {"task": "2026-11-20-a", "on": "false"})
+        self.assertEqual(r.json()["message"], "今のタスクから外しました")
+        self.assertIsNone(self.get("/api/status", cookie=True).json()["task_current"])
+        for task in ("nope", "shared", "../2026-11-20-a"):
+            with self.subTest(task=task):
+                r = self.action("/api/task-current", {"task": task, "on": True})
+                self.assertEqual(r.json(), {"ok": False, "needs_confirm": False, "message": "台帳にないタスクです"})
+        self.assertEqual(self.action("/api/task-current", {"task": "2026-11-20-a", "on": "yes"}).status, 400)
+        self.assertIsNone(self.get("/api/status", cookie=True).json()["task_current"])
+
+    def test_the_board(self):
+        board = self.frag("/frag/task-board")
+        self.assertIn('<span>進行中と待ち 2件 ・ 段階ごと</span>', board)
+        self.assertIn('<div class="bcol" data-stage="チケット"><div class="ch">チケット <em>2</em></div>', board)
+        self.assertNotIn('data-stage="完了"', board)
+        st = os.stat(self.task_md)
+        self.assertIn('data-task="2026-11-20-a" draggable="true" data-stage="チケット" data-mtime="%r" data-size="%d"'
+                      % (st.st_mtime, st.st_size), board)
+        self.assertIn('data-stage="完了"', self.frag("/frag/task-board?status=all"))
 
     def test_changed_task_md_is_read_again(self):
         stamp = self.card_stamp(self.frag("/frag/task/2026-11-20-a"))

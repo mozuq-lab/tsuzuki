@@ -5,10 +5,15 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
+from tsuzuki import taskviews
+from tsuzuki.subtasks import parse_subtasks
+from tsuzuki.taskcurrent import set_current_task
 from tsuzuki.taskpins import add_pin
-from tsuzuki.taskviews import (DirStat, is_cleanup_candidate, list_tasks, open_task_choices, origin_web_base, session_tasks, task_counts,
-                              task_detail, task_doc_paths, task_lines, task_work_paths, ticket_links)
+from tsuzuki.taskviews import (DirStat, TaskFileItem, is_cleanup_candidate, link_subtasks, list_tasks, open_task_choices,
+                              origin_web_base, read_subtasks, session_tasks, task_counts, task_detail, task_doc_paths,
+                              task_lines, task_work_paths, ticket_links)
 from tests.fixtures import allow_system_tmp, make_ledger
 
 HOME = "/Users/me"
@@ -620,6 +625,93 @@ class TaskViewsTest(unittest.TestCase):
         self.assertEqual(task_lines(self.root, include_done=False),
                          ["進行中\t実装・テスト\tA\t%s/2026-11-20-a" % self.root])
         self.assertEqual(len(task_lines(self.root, include_done=True)), 2)
+
+    # サブタスク・目的・今のタスク
+
+    def write_md(self, task_dir, body):
+        Path(task_dir, "task.md").write_text("---\ntitle: t\nstage: 実装\n---\n\n" + body, encoding="utf-8")
+
+    def test_rows_carry_the_purpose_the_subtask_progress_and_the_stamp(self):
+        d = self.add_task("a", sections={"目的": "- 期限を延ばす\n- 二行目"})
+        with self.conn:
+            self.conn.execute("UPDATE tasks SET md_size = 321 WHERE name = 'a'")
+        self.write_md(d, "## サブタスク\n\n- [x] 調べる\n- [/] 作る\n- [/] 直す\n- [ ] 試す\n- [-] やめた\n")
+        self.add_task("b")  # task.md がない
+        rows = {r.name: r for r in list_tasks(self.conn, live={})}
+        a, b = rows["a"], rows["b"]
+        self.assertEqual((a.purpose, a.sub_done, a.sub_total, a.sub_now), ("期限を延ばす", 1, 4, "作る"))
+        self.assertEqual((a.md_mtime, a.md_size), (1000001.0, 321))
+        self.assertEqual((b.purpose, b.sub_done, b.sub_total, b.sub_now), ("", 0, 0, ""))
+        self.assertEqual(self.detail("a").row.sub_total, 4)
+
+    def test_read_subtasks_remembers_until_the_file_changes(self):
+        d = self.add_task("a")
+        md = d + "/task.md"
+        self.write_md(d, "## サブタスク\n\n- [ ] 一つ目\n")
+        first = read_subtasks(md)
+        self.assertEqual([s.text for s in first], ["一つ目"])
+        self.assertIs(read_subtasks(md), first)  # 同じ時刻と大きさなら読み直さない
+        st = os.stat(md)
+        self.write_md(d, "## サブタスク\n\n- [ ] 二つ目\n")  # 同じ大きさ。時刻だけを変える
+        os.utime(md, ns=(st.st_atime_ns, st.st_mtime_ns + 1000))
+        self.assertEqual([s.text for s in read_subtasks(md)], ["二つ目"])
+        self.assertEqual(read_subtasks(d + "/none.md"), [])
+        with mock.patch.object(taskviews, "SUBTASK_CACHE_MAX", 1), \
+                mock.patch.object(taskviews, "_subtask_cache", {"/x/task.md": (0, 0, [])}):
+            read_subtasks(md)
+            self.assertEqual(list(taskviews._subtask_cache), [md])  # いっぱいなら忘れてから覚える
+
+    def test_the_current_task_is_marked_on_its_row_and_card(self):
+        self.add_task("a")
+        self.add_task("b")
+        set_current_task(self.conn, "a")
+        rows = {r.name: r.current for r in list_tasks(self.conn, live={})}
+        self.assertEqual(rows, {"a": True, "b": False})
+        self.assertEqual((self.detail("a").current, self.detail("b").current), (True, False))
+        set_current_task(self.conn, None)
+        self.assertFalse(any(r.current for r in list_tasks(self.conn, live={})))
+
+    def test_subtasks_link_to_the_files_on_the_card(self):
+        with allow_system_tmp():
+            d = self.add_task("a")
+            os.makedirs(d + "/notes")
+            for name in ("research-a.md", "design-b.md", "plan.md", "notes/plan.md", "data.csv"):
+                Path(d, name).write_text("x")
+            os.makedirs(self.root + "/shared")
+            Path(self.root, "shared", "notes-team.md").write_text("x")
+            self.add_doc(self.root + "/shared/notes-team.md", "notes")
+            self.add_doc("/r/docs/api.md", "readme")
+            self.link("a", "s1", "cwd", "confirmed")
+            self.add_doc_link("s1", self.root + "/shared/notes-team.md", "read")
+            self.add_doc_link("s1", "/r/docs/api.md", "read")
+            self.write_md(d, "## サブタスク\n\n"
+                             "- [x] 調べる（research-a.md）\n"
+                             "- [/] [設計](design-b.md)をまとめる\n"
+                             "  - 補足 @notes/plan.md を見る。data.csv も\n"
+                             "- [ ] notes-team.md と /r/docs/api.md を合わせる\n"
+                             "- [ ] plan.md を読む\n"
+                             "- [ ] [計画](plan.md) と [外](https://example.com/research-a.md)\n")
+            d_ = self.detail("a")
+        self.assertEqual([[doc.label for doc in v.docs] for v in d_.subtasks],
+                         [["research-a.md"], ["design-b.md", "notes/plan.md", "data.csv"],
+                          ["notes-team.md", "api.md"], [], ["plan.md"]])
+        # 同じ名前のファイルが2つあるので、名前だけの plan.md は結ばない。札はフォルダーからの相対パス
+        self.assertEqual(d_.subtasks[1].docs[1].item.path, d + "/notes/plan.md")
+        self.assertEqual(d_.subtasks[4].docs[0].item.path, d + "/plan.md")
+        files = {f.rel_path: f.subtasks for f in d_.folder_files + d_.work_files}
+        self.assertEqual(files["research-a.md"], ["調べる（research-a.md）"])
+        self.assertEqual(files["data.csv"], ["[設計](design-b.md)をまとめる"])
+        self.assertEqual(files["task.md"], [])
+        self.assertEqual(d_.shared_docs[0].subtasks, ["notes-team.md と /r/docs/api.md を合わせる"])
+
+    def test_link_subtasks_reads_home_and_escaped_paths(self):
+        item = TaskFileItem(path=HOME + "/docs/仕様 書.md", rel_path="", kind=None, kind_label="", title="",
+                            excerpt="", relation=None, doc_id=None, missing=False)
+        subs = parse_subtasks("## サブタスク\n\n- [ ] [仕様](~/docs/%E4%BB%95%E6%A7%98%20%E6%9B%B8.md) を見る\n"
+                              "- [ ] @\"~/docs/仕様 書.md\" をもう一度\n- [ ] 仕様 書.md\n")
+        views = link_subtasks(subs, [item], task_dir=HOME + "/tasks/2026-11-20-a", home=HOME)
+        self.assertEqual([[doc.label for doc in v.docs] for v in views], [["仕様 書.md"], ["仕様 書.md"], ["仕様 書.md"]])
+        self.assertEqual(len(item.subtasks), 3)
 
 
 if __name__ == "__main__":

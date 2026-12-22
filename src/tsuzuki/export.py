@@ -24,13 +24,16 @@ _README_TEMPLATE = "templates/tasks-README.md"
 _SNIPPET_TEMPLATE = "templates/claude-md-snippet.md"
 
 # 置いた決まりが今の雛形に追いついているかの目印。決まりを変えたときは、そのときの目印を足す
+SUBTASKS_HEADING = "## サブタスクの書き方"  # README の目印（この見出しの行）
 WORK_FILES_HEADING = "## 作業用のファイル"  # README の目印（この見出しの行）
 HANDOFF_HEADING = "## 引き継ぎを書くとき"  # README の目印（この見出しの行）
 # README の目印の見出し（雛形に出てくる順）。どれかがない README は古いとし、ない節だけを末尾に足す
-README_HEADINGS: Tuple[str, ...] = (WORK_FILES_HEADING, HANDOFF_HEADING)
+README_HEADINGS: Tuple[str, ...] = (SUBTASKS_HEADING, WORK_FILES_HEADING, HANDOFF_HEADING)
 WORK_FILES_MARK = "作業用のファイル"  # 決まりの文の目印（この語）
 RULE_HEADING = "## タスクと資料"  # 決まりの文の見出し
-SKILLS_MARK = "session-tasks.json"  # task-start・task-handoff の目印（この会話のタスクを引く手順の語）
+# task-start・task-handoff の目印（サブタスクの箱を書く手順の語。その前の目印は、この会話のタスクを引く手順の
+# session-tasks.json。今の雛形は両方を持つ）
+SKILLS_MARK = "サブタスク"
 RECALL_MARK = "recall_turns"  # session-recall の目印（台帳のビューを読む手順の語）
 # スキルごとの目印。置いてあるスキルにこの語がなければ古いとする
 SKILL_MARKS = {"task-start": SKILLS_MARK, "task-handoff": SKILLS_MARK, "session-recall": RECALL_MARK}

@@ -36,6 +36,12 @@ HANDOFF_SECTION = (
     "  - 本人が、ブランチを切った・コミットした・PR を作った・今日はここまで、と知らせたとき\n"
     "- 書き方は「引き継ぎは task.md に書く」のとおり\n"
     "- 書いたら「task.md の引き継ぎを書き直しました」のように1行で知らせる\n")
+SUBTASKS_SECTION = (
+    "## サブタスクの書き方\n\n"
+    "- `## サブタスク` に、やることを `- [ ] やること` の形で1行に1つ書く。1つは1〜2回の会話で終わる大きさにする\n"
+    "- 箱の印：`[ ]` 未着手、`[/]` 進行中、`[x]` 済み、`[-]` やめた（消さない）。状態が変わったら直し、新しいやることは足す\n"
+    "- 補足や細かい手順は、2つ空白を下げた行に書く\n"
+    "- そのサブタスクで読む・書く資料の名前（フォルダーの中はファイル名、外は絶対パス）を、その行か下げた行に書く\n")
 EXPORTED = ["tasks/README.md", "CLAUDE.md-snippet.md", "skills/task-start/SKILL.md", "skills/task-handoff/SKILL.md",
             "skills/session-recall/SKILL.md"]
 
@@ -48,21 +54,28 @@ class TemplateTextTest(unittest.TestCase):
 
     def test_readme_limits_and_contents(self):
         text = template_text("templates/tasks-README.md", tasks_root_display="~/tasks")
-        self.assertLessEqual(len(text), 2800)  # 引き継ぎを書くときの節を足して、約2,690字
+        self.assertLessEqual(len(text), 3100)  # サブタスクの書き方の節を足して、約3,050字
         self.assertTrue(text.endswith("\n\n" + README_SECTION + "\n" + HANDOFF_SECTION))
-        self.assertEqual(readme_section(tasks_root_display="~/tasks"), README_SECTION + "\n" + HANDOFF_SECTION)
+        self.assertIn("\n\n" + SUBTASKS_SECTION + "\n## 資料の置き場所と名前\n", text)
+        self.assertIn("\n## 目的\n\n## サブタスク\n\n## 現在地\n", text)  # task.md の形
+        self.assertEqual(readme_section(tasks_root_display="~/tasks"),
+                         SUBTASKS_SECTION + "\n" + README_SECTION + "\n" + HANDOFF_SECTION)
+        self.assertEqual(readme_section(tasks_root_display="~/tasks", headings=("## サブタスクの書き方",)),
+                         SUBTASKS_SECTION)
         self.assertEqual(readme_section(tasks_root_display="~/tasks", headings=("## 作業用のファイル",)), README_SECTION)
         self.assertEqual(readme_section(tasks_root_display="~/tasks", headings=("## 引き継ぎを書くとき",)),
                          HANDOFF_SECTION)
         for word in ("YYYY-MM-DD-", "shared/", "task.md", "research-", "design-", "plan-", "review-", "notes-",
-                     "目的", "現在地", "次の一手", "待っていること", "決めたこと", "資料",
+                     "目的", "サブタスク", "現在地", "次の一手", "待っていること", "決めたこと", "資料",
+                     "[ ]", "[/]", "[x]", "[-]",
                      "チケット", "調査", "調整", "実装", "PR", "修正", "完了"):
             self.assertIn(word, text)
 
     def test_readme_is_current(self):
         self.assertTrue(readme_is_current(template_text("templates/tasks-README.md", tasks_root_display="~/tasks")))
-        self.assertTrue(readme_is_current("前\n## 作業用のファイル  \r\n## 引き継ぎを書くとき\n"))
-        self.assertEqual(readme_missing("前\n## 作業用のファイル\n"), ("## 引き継ぎを書くとき",))
+        self.assertTrue(readme_is_current("前\n## サブタスクの書き方\n## 作業用のファイル  \r\n## 引き継ぎを書くとき\n"))
+        self.assertFalse(readme_is_current("前\n## 作業用のファイル\n## 引き継ぎを書くとき\n"))  # サブタスクの前の版
+        self.assertEqual(readme_missing("前\n## 作業用のファイル\n"), ("## サブタスクの書き方", "## 引き継ぎを書くとき"))
         for text in ("", "# 決まり\n", "### 作業用のファイル\n", "作業用のファイルは置く\n", "## 作業用のファイルの話\n",
                      "## 作業用のファイル\n"):
             with self.subTest(text=text):

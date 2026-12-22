@@ -20,7 +20,7 @@ from tests.fixtures import allow_system_tmp, run_cli
 
 TEMPLATE = (
     "---\ntitle: ログインの期限\nticket: \"#123\"\nstage: チケット\nwaiting: false\nrepo: /Users/me/dev/web-app\n"
-    "created: 2026-11-22\nupdated: 2026-11-22T10:05\n---\n# ログインの期限\n\n## 目的\n\n## 現在地\n\n"
+    "created: 2026-11-22\nupdated: 2026-11-22T10:05\n---\n# ログインの期限\n\n## 目的\n\n## サブタスク\n\n## 現在地\n\n"
     "## 次の一手\n\n## 待っていること\nなし\n\n## 決めたこと\n\n## 資料\n")
 
 
@@ -211,6 +211,71 @@ class SetFieldsTest(_TmpCase):
         os.chmod(str(md), 0o640)
         set_fields(md, self.root, {"waiting": "true"})
         self.assertEqual(stat.S_IMODE(md.stat().st_mode), 0o640)
+
+
+class SubtaskWriteTest(_TmpCase):
+    """「## サブタスク」の1行の書き換えと、1行の足し（taskwrite.set_subtask_state・add_subtask）。"""
+
+    TEXT = "---\nstage: 実装\n---\n# x\n\n## 目的\nやる\n\n## サブタスク\n- [ ] 調べる\n- [/] 作る\n\n## 現在地\nここ\n"
+
+    def setUp(self):
+        super().setUp()
+        d = self.root / "2026-11-22-x"
+        d.mkdir(parents=True)
+        self.md = d / "task.md"
+        self.md.write_bytes(self.TEXT.encode("utf-8"))
+
+    def test_sets_the_box_of_one_line(self):
+        st = self.md.stat()
+        taskwrite.set_subtask_state(self.md, self.root, index=0, state="done", expect_text="調べる",
+                                    expect_mtime=st.st_mtime, expect_size=st.st_size)
+        self.assertEqual(self.md.read_text(encoding="utf-8"), self.TEXT.replace("- [ ] 調べる", "- [x] 調べる"))
+
+    def test_refuses_a_changed_file_or_line(self):
+        st = self.md.stat()
+        with self.assertRaises(TaskWriteError) as cm:
+            taskwrite.set_subtask_state(self.md, self.root, index=0, state="done", expect_text="調べる",
+                                        expect_mtime=st.st_mtime - 10, expect_size=st.st_size)
+        self.assertEqual(str(cm.exception), CHANGED)
+        for index, text in ((0, "作る"), (5, "調べる")):
+            with self.subTest(index=index), self.assertRaises(TaskWriteError) as cm:
+                taskwrite.set_subtask_state(self.md, self.root, index=index, state="done", expect_text=text)
+            self.assertEqual(str(cm.exception), CHANGED)
+        with self.assertRaises(TaskWriteError):
+            taskwrite.set_subtask_state(self.md, self.root, index=0, state="finished", expect_text="調べる")
+        self.assertEqual(self.md.read_text(encoding="utf-8"), self.TEXT)
+
+    def test_adds_one_line_at_the_end_of_the_section(self):
+        st = self.md.stat()
+        taskwrite.add_subtask(self.md, self.root, text="  確かめる  ", expect_mtime=st.st_mtime,
+                              expect_size=st.st_size)
+        self.assertEqual(self.md.read_text(encoding="utf-8"),
+                         self.TEXT.replace("- [/] 作る\n", "- [/] 作る\n- [ ] 確かめる\n"))
+
+    def test_adds_the_section_when_missing(self):
+        self.md.write_text("# x\n\n## 目的\nやる\n\n## 現在地\nここ\n", encoding="utf-8")
+        taskwrite.add_subtask(self.md, self.root, text="調べる")
+        self.assertEqual(self.md.read_text(encoding="utf-8"),
+                         "# x\n\n## 目的\nやる\n\n## サブタスク\n- [ ] 調べる\n\n## 現在地\nここ\n")
+
+    def test_rejects_empty_long_and_multiline_text(self):
+        for text, message in (("  ", "サブタスクの文を入れてください"), ("a\nb", "サブタスクに改行や制御文字は使えません"),
+                              ("a\tb", "サブタスクに改行や制御文字は使えません"),
+                              ("あ" * 301, "サブタスクは 300 字までにしてください")):
+            with self.subTest(text=text[:5]), self.assertRaises(TaskWriteError) as cm:
+                taskwrite.add_subtask(self.md, self.root, text=text)
+            self.assertEqual(str(cm.exception), message)
+        taskwrite.add_subtask(self.md, self.root, text="あ" * 300)  # 300字までは書ける
+        self.assertIn("- [ ] " + "あ" * 300 + "\n", self.md.read_text(encoding="utf-8"))
+
+    def test_only_inside_the_tasks_root(self):
+        outside = self.base / "outside"
+        outside.mkdir()
+        (outside / "task.md").write_text(self.TEXT, encoding="utf-8")
+        (self.root / "2026-11-22-link").symlink_to(outside)
+        with self.assertRaises(TaskWriteError):
+            taskwrite.add_subtask(self.root / "2026-11-22-link" / "task.md", self.root, text="a")
+        self.assertEqual((outside / "task.md").read_text(encoding="utf-8"), self.TEXT)
 
 
 class SettingsTest(_TmpCase):

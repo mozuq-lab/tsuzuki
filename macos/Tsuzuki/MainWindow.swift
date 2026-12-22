@@ -204,7 +204,7 @@ final class MainWindowController: NSWindowController, WKNavigationDelegate, WKUI
         validTheme(UserDefaults.standard.string(forKey: themeDefaultsKey))
     }
 
-    // 画面から来た並びの設定を確かめて、決まった5つの値だけの JSON に書き直す。読めなければ nil。
+    // 画面から来た並びの設定を確かめて、決まった6つの値だけの JSON に書き直す。読めなければ nil。
     // 幅は丸めて範囲に収め、隠すは true のときだけ true、文字の大きさは決まった段のどれかでなければ 1（画面の cleanLayout と同じ）
     static func cleanLayout(_ body: Any?) -> String? {
         guard let text = body as? String, text.utf8.count <= layoutMaxBytes,
@@ -213,6 +213,7 @@ final class MainWindowController: NSWindowController, WKNavigationDelegate, WKUI
         let clean: [String: Any] = [
             "leftWidth": width(given["leftWidth"], in: 160...420, otherwise: 215),
             "listWidth": width(given["listWidth"], in: 240...720, otherwise: 375),
+            "boardWidth": width(given["boardWidth"], in: 360...2400, otherwise: 760),
             "hideLeft": isTrue(given["hideLeft"]),
             "hideList": isTrue(given["hideList"]),
             "textScale": scale(given["textScale"]),

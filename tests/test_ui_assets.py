@@ -27,10 +27,12 @@ ACTIONS = {"resume", "copy", "conversation", "card", "hit", "children", "forks",
            "fold", "read-more", "task-stage", "task-waiting", "task-settings", "copy-picked", "task-unlink", "task-conversation",
            "new-task", "task-open", "task-link", "task-trash", "task-file-trash", "doc-conversation", "doc-conversation-start", "task-copy-doc", "form-cancel", "ticket-url-edit",
            "tasks-root-edit", "tasks-readme", "task-prep", "open-task", "dir-toggle", "bundle-more", "task-pin",
-           "now-focus", "now-seen", "open-task-file", "find"}
+           "now-focus", "now-seen", "open-task-file", "find",
+           # タスクの一覧とボードの切り替え・今のタスク・サブタスク（上の帯の今のタスクのボタンも）
+           "task-board", "task-current", "current-task-open", "subtask-state", "subtask-add"}
 # URL の # に残す状態の鍵（qdays・role・order は検索の期間・発言者・並び順。task と status はタスクの選択と状況）
 HASH_KEYS = ["v", "p", "s", "q", "i", "t", "c", "d", "k", "days", "h", "fk", "qdays", "role", "order", "task",
-             "status", "cq", "f"]
+             "status", "cq", "f", "b"]
 # 断片（ui_render）が使う class。見た目はすべて app.css に置く
 FRAGMENT_CLASSES = (
     "a", "after", "b", "back", "badge", "body", "btn", "btns", "card", "child", "children", "col", "cols", "conv",
@@ -504,8 +506,8 @@ class TaskViewAssetsTest(unittest.TestCase):
 
     def test_task_view_loads_the_task_fragments(self):
         js = _asset("app.js")
-        self.assertIn('if (st.v === "tasks") return "/frag/tasks" + query({ status: st.status, place: st.p });',
-                      _function(js, "listUrl"))
+        self.assertIn('if (st.v === "tasks") return (st.b ? "/frag/task-board" : "/frag/tasks") + query({ status: st.status, '
+                      'place: st.p });', _function(js, "listUrl"))
         self.assertIn('if (st.v === "tasks") return "/frag/task-filters" + query({ status: st.status, place: st.p });',
                       _function(js, "leftUrl"))
         detail = _function(js, "detailUrl")
@@ -668,12 +670,17 @@ class TaskViewAssetsTest(unittest.TestCase):
 
     def test_every_class_of_the_task_fragments_has_a_style(self):
         # ui_tasks の断片が使う class はすべて app.css に見た目がある（見本の A に合わせる）
+        from tsuzuki.ui_board import frag_task_board
         from tsuzuki.ui_tasks import CardPrep, frag_new_task, frag_task_card, frag_task_filters, frag_task_list
-        from tests.test_ui_tasks import file_item, make_detail, make_row
-        rows = [make_row(live=True, pr_numbers=["24"]), make_row(name="b", status="waiting", ticket=None),
+        from tests.test_ui_tasks import UiTasksTest, file_item, make_detail, make_row
+        rows = [make_row(live=True, pr_numbers=["24"], purpose="目的", sub_done=1, sub_total=2, sub_now="作る"),
+                make_row(name="b", status="waiting", ticket=None, current=True),
                 make_row(name="c", status="done", stage="完了")]
         detail = make_detail(stage="PR", stage_from_pr=True, after=("その後の要約", "2026-11-21T09:00:00Z"),
-                             folder_cut=True, warnings=["task.md に現在地がありません", "段階の値を読めません: x"])
+                             folder_cut=True, warnings=["task.md に現在地がありません", "段階の値を読めません: x"],
+                             subtasks=UiTasksTest.subtask_views(None), current=True)
+        detail.sections["目的"] = "期限を延ばす\n夜間も"
+        detail.folder_files[1].subtasks = ["一", "二", "三"]
         detail.folder_files.append(file_item("/Users/me/tasks/2026-11-20-a/gone.md", missing=True))
         detail.work_files.append(file_item("/Users/me/tasks/2026-11-20-a/sql/check.sql", rel_path="sql/check.sql",
                                            ext=".sql", relation="書いた", mtime=1.0, size=1))
@@ -684,16 +691,59 @@ class TaskViewAssetsTest(unittest.TestCase):
                      frag_task_card(detail, resume_default="vscode", prep=CardPrep(
                          missing=("readme", "rule", "skills", "allow"), start="~/dev/app", readme="~/tasks/README.md",
                          rule_file="~/dev/app/CLAUDE.local.md", skills_dir="~/dev/app/.claude/skills",
-                         allow_file="~/dev/app/.claude/settings.local.json")), frag_new_task([("/r", "r")]))
+                         allow_file="~/dev/app/.claude/settings.local.json")), frag_new_task([("/r", "r")]),
+                     frag_task_card(make_detail(), resume_default="vscode"),  # サブタスクのない段
+                     frag_task_board(rows, status="all"))
         parser = _Tags()
         parser.feed("".join(fragments))
         classes = {c for _, attrs in parser.tags for c in (attrs.get("class") or "").split()}
         self.assertTrue({"task-card", "stp", "chip", "pick", "cp", "new-task", "prep", "prep-intro", "prep-item",
-                         "prep-name", "prep-what", "prep-btns"} <= classes)
+                         "prep-name", "prep-what", "prep-btns", "viewsw", "vw", "board", "bcol", "bcard", "star", "bp",
+                         "bs", "bn", "subbar", "subp", "purpose", "subtasks", "subhead", "subtask-form", "sub-board",
+                         "sub-col", "sub", "subs", "sx", "sdocs", "sdoc", "gone", "snotes", "sn", "mk", "sbtns", "steps-n",
+                         "dropped", "cur"} <= classes)
         css = _asset("app.css")
         for cls in sorted(classes):
             self.assertRegex(css, r"\.%s(?![\w-])" % re.escape(cls), "app.css に .%s の見た目がない" % cls)
 
+
+    def test_script_moves_subtasks_and_board_cards(self):
+        js = _asset("app.js")
+        self.assertIn('"subtask-state": (button) => writeSubtask(button, button.dataset.state)', js)
+        self.assertIn('op: "state", index: Number(sub.dataset.sub), text: sub.dataset.text || "", state: next',
+                      _function(js, "subtaskFields"))
+        self.assertIn('writeTask("/api/task-subtask"', _function(js, "writeSubtask"))
+        add = _function(js, "addSubtask")
+        self.assertIn('postWrite("/api/task-subtask"', add)
+        self.assertIn('op: "add"', add)
+        self.assertIn("busyWriting()", add)
+        # ドラッグ：札は段階の列へ（ボタンと同じ /api/task-stage）、サブタスクは同じカードの状態の列へ。見た目は class だけ
+        drop = _function(js, "onDrop")
+        self.assertIn('sendTask("/api/task-stage", { task: card.dataset.task, stage: col.dataset.stage', drop)
+        self.assertIn('writeTask("/api/task-subtask", sub, subtaskFields(sub, col.dataset.state))', drop)
+        self.assertIn('col.closest(".task-card") === dragging.node.closest(".task-card")', _function(js, "dropTarget"))
+        for name in ("onDragStart", "onDragOver", "onDragLeave", "onDrop", "markDrop", "endDrag", "dropTarget"):
+            body = _function(js, name)
+            self.assertNotIn(".style", body, name)
+            self.assertNotIn("innerHTML", body, name)
+        for event in ("dragstart", "dragover", "dragleave", "drop", "dragend"):
+            self.assertIn('document.addEventListener("%s", ' % event, js)
+
+    def test_script_shows_the_current_task_in_the_top_bar(self):
+        js, html = _asset("app.js"), _asset("index.html")
+        self.assertIn('<button id="current-task" type="button" data-action="current-task-open" hidden></button>', html)
+        self.assertIn('currentTask: byId("current-task")', js)
+        self.assertIn('"current-task-open": (button) => openCurrentTask(button.dataset.task)', js)
+        show = _function(js, "showCurrentTask")
+        self.assertIn("button.textContent = text", show)
+        self.assertIn('isTaskName(current.name || "")', show)
+        self.assertNotIn("innerHTML", show)
+        self.assertIn("showCurrentTask(data.task_current)", _function(js, "pollStatus"))
+        current = _function(js, "setCurrentTask")
+        self.assertIn('sendTask("/api/task-current", { task: card.dataset.task, on: button.dataset.on === "true" })',
+                      current)
+        self.assertIn("pollStatus()", current)
+        self.assertIn('status: done ? "all" : ""', _function(js, "openCurrentTask"))
 
     def test_script_pins_documents(self):
         js = _asset("app.js")
@@ -855,7 +905,8 @@ class SmallFixesAssetsTest(unittest.TestCase):
         self.assertLess(load.index("foldStates()"), load.index("pane.node.innerHTML = text"))
         self.assertLess(load.index("pane.node.innerHTML = text"), load.index("restoreFolds(folds)"))
         self.assertLess(load.index("restoreFolds(folds)"), load.index("afterSwap[name]"))
-        script = ("const ui = { detail: { querySelectorAll: (q) => q === '.md details' ? globalThis.folds : [] } };"
+        script = ("const ui = { detail: { querySelectorAll: (q) => q === '.md details, details.purpose' ? globalThis.folds"
+                  " : [] } };"
                   "function foldStates() {\n%s\n}\nfunction restoreFolds(states) {\n%s\n}\n"
                   % (_function(js, "foldStates"), _function(js, "restoreFolds")) +
                   "globalThis.folds = [{ open: true }, { open: false }, { open: true }];"
@@ -1264,18 +1315,22 @@ class LayoutAssetsTest(unittest.TestCase):
         script = consts + ("function cleanLayout(value) {\n%s\n}\nfunction nextScale(scale, step) {\n%s\n}\n"
                            % (_function(js, "cleanLayout"), _function(js, "nextScale"))) + (
             "const cases = [null, 'x', [], {leftWidth: 99, listWidth: 9999, hideLeft: 'true', hideList: true,"
-            " textScale: 1.2, extra: 1}, {leftWidth: 300.6, textScale: 1.3}, {leftWidth: NaN, listWidth: '300'}];"
+            " textScale: 1.2, extra: 1}, {leftWidth: 300.6, textScale: 1.3}, {leftWidth: NaN, listWidth: '300'},"
+            " {boardWidth: 99}, {boardWidth: 99999}, {boardWidth: 1000.4}];"
             "const steps = [[1, 'up'], [1.5, 'up'], [0.9, 'down'], [1.35, 'reset'], [1.1, 'x'], [1.2, 'down']];"
             "process.stdout.write(JSON.stringify([cases.map(cleanLayout), steps.map(([s, t]) => nextScale(s, t))]));")
         out = subprocess.run([shutil.which("node"), "-e", script], capture_output=True, text=True, timeout=30)
         self.assertEqual(out.returncode, 0, out.stderr)
-        base = {"leftWidth": 215, "listWidth": 375, "hideLeft": False, "hideList": False, "textScale": 1}
+        base = {"leftWidth": 215, "listWidth": 375, "boardWidth": 760, "hideLeft": False, "hideList": False,
+                "textScale": 1}
         cleaned, steps = json.loads(out.stdout)
         self.assertEqual(cleaned[:3], [base, base, base])
-        self.assertEqual(cleaned[3], {"leftWidth": 160, "listWidth": 720, "hideLeft": False, "hideList": True,
-                                      "textScale": 1.2})
+        self.assertEqual(cleaned[3], {"leftWidth": 160, "listWidth": 720, "boardWidth": 760, "hideLeft": False,
+                                      "hideList": True, "textScale": 1.2})
         self.assertEqual(cleaned[4], dict(base, leftWidth=301))
         self.assertEqual(cleaned[5], base)  # 数でない幅は既定
+        # ボードの幅（中央の列。一覧の幅とは別に覚える）
+        self.assertEqual([c["boardWidth"] for c in cleaned[6:]], [360, 2400, 1000])
         self.assertEqual(steps, [1.1, 1.5, 0.9, 1, 1.1, 1.1])
 
     def test_every_font_size_follows_the_text_scale(self):

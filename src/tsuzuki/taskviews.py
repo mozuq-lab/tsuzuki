@@ -12,13 +12,15 @@ import sqlite3
 import time
 from dataclasses import dataclass, field
 from typing import Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
+from tsuzuki import subtasks as ST
 from tsuzuki import tasks as T
 from tsuzuki.config import DEFAULT_DOC_EXTENSIONS
 from tsuzuki.documents import KIND_LABELS, classify_kind
 from tsuzuki.now import most_urgent
 from tsuzuki.sources.live import LiveSession
+from tsuzuki.taskcurrent import current_task
 from tsuzuki.tasklinks import CONFIDENCE_LABELS, RULE_LABELS
 from tsuzuki.taskpins import task_pins
 from tsuzuki.taskversions import SectionDiff, VersionItem, list_versions, long_sections, version_diff
@@ -41,6 +43,8 @@ _REL_RANK = {"created": 0, "edited": 1, "read": 2, "named": 3, "task_file": 4}
 _PR_NUMBER = re.compile(r"/(\d+)/?$")
 _PULL_NUMBER = re.compile(r"/pull/([0-9]+)")
 _BULLET_PREFIX = re.compile(r"^[-*+]\s+")
+SUBTASK_CACHE_MAX = 1000  # 覚えておく task.md のサブタスクの数（超えたら忘れて読み直す）
+_subtask_cache: Dict[str, Tuple[int, int, List[ST.Subtask]]] = {}  # task.md のパス → (更新時刻 ns, 大きさ, サブタスク)
 
 
 @dataclass
@@ -62,6 +66,13 @@ class TaskRow:
     line2: str
     live_label: str = ""  # 結び付いた会話のうち、一番急ぐものの印（now.most_urgent）。動いていなければ空
     after_handoff: int = 0  # 引き継ぎ（task.md の updated）の後の、結び付いた会話の本人の入力の数
+    purpose: str = ""  # 目的の最初の行（箇条書きの印を除く）
+    sub_done: int = 0  # サブタスクのうち済みの数
+    sub_total: int = 0  # サブタスクの数（やめたものを除く）
+    sub_now: str = ""  # 進行中のサブタスクの文（最初の1つ）。なければ空
+    md_mtime: float = 0.0  # 台帳の task.md の更新時刻と大きさ（ボードの札から段階を変えるときに送り返す）
+    md_size: int = 0
+    current: bool = False  # 今のタスク（taskcurrent）
 
 
 @dataclass
@@ -80,12 +91,25 @@ class TaskFileItem:
     size: Optional[int] = None
     ext: str = ""  # 拡張子（小文字、ドット付き。なければ空）
     cleanup: bool = False  # 片付け候補（このタスクのフォルダーの、印のないファイルで、名前が cleanup_patterns に合う）
+    subtasks: List[str] = field(default_factory=list)  # このファイルを書いたサブタスクの文（節の順）
 
 
 class DirStat(NamedTuple):
     """カードのフォルダーの行：中の（下のフォルダーも含む）ファイルの数と、一番新しい更新時刻。"""
     count: int
     newest: Optional[float]
+
+
+@dataclass
+class SubtaskDoc:
+    label: str  # 札の文字（ファイル名。同じ名前が2つ以上あれば、フォルダーからの相対パス）
+    item: TaskFileItem  # カードに並ぶファイルの行（開き方は行と同じ）
+
+
+@dataclass
+class SubtaskView:
+    sub: ST.Subtask
+    docs: List[SubtaskDoc]  # 行と補足に書かれた順
 
 
 @dataclass
@@ -134,6 +158,8 @@ class TaskDetail:
     # 最新の版とその前の版との違い（版、前の版、見出しごとの違い）。版がなければ None
     version_diff: Optional[Tuple[VersionItem, Optional[VersionItem], List[SectionDiff]]] = None
     long_sections: List[Tuple[str, int]] = field(default_factory=list)  # 長すぎる欄（名前、字数）
+    subtasks: List[SubtaskView] = field(default_factory=list)  # 「## サブタスク」の節（書いた順）
+    current: bool = False  # 今のタスク
 
 
 # 時刻
@@ -300,9 +326,9 @@ def _first_line(text: Optional[str], *, strip_bullet: bool) -> str:
 
 def _task_row(r: sqlite3.Row, sessions: List[sqlite3.Row], prs: List[str], place: Optional[Tuple[int, str]],
               labels: Dict[int, str], live: Dict[str, LiveSession], said: bool = False,
-              after_handoff: int = 0) -> TaskRow:
+              after_handoff: int = 0, current: bool = False) -> TaskRow:
     """prs は記録の PR の URL と task.md の PR、said は本人の入力で PR を作ったと言った会話があるか。どれかが
-    あれば PR がある（段階が PR より手前なら、PR と出す）。"""
+    あれば PR がある（段階が PR より手前なら、PR と出す）。current は今のタスクか。"""
     stage = r["stage"]
     from_pr = (bool(prs) or said) and stage in T.STAGES and T.STAGES.index(stage) < T.STAGES.index("PR")
     if from_pr:
@@ -321,13 +347,39 @@ def _task_row(r: sqlite3.Row, sessions: List[sqlite3.Row], prs: List[str], place
     if not line2:
         recap = next((s["recap"].strip() for s in ordered if s["recap"] and s["recap"].strip()), "")
         label, line2 = ("要約", recap) if recap else ("", "")
+    subs = read_subtasks(os.path.join(r["path"], T.TASK_MD))
+    done, total = ST.progress(subs)
     return TaskRow(
         name=r["name"], title=r["title"], ticket=r["ticket"], stage=stage, stage_label=T.stage_label(stage),
         stage_from_pr=from_pr, status=status, place_id=place[0] if place else None,
         place_label=labels.get(place[0], NO_PLACE) if place else NO_PLACE, last_at=_iso(last) if last else None,
         n_sessions=sum(1 for s in sessions if s["kind"] == "interactive"),
         live=any(s["id"] in live for s in sessions), pr_numbers=_pr_numbers(prs), line2_label=label, line2=line2,
-        live_label=most_urgent(live.get(s["id"]) for s in sessions), after_handoff=after_handoff)
+        live_label=most_urgent(live.get(s["id"]) for s in sessions), after_handoff=after_handoff,
+        purpose=_first_line(sections.get("目的"), strip_bullet=True), sub_done=done, sub_total=total,
+        sub_now=next((sub.text for sub in subs if sub.state == "doing"), ""), md_mtime=r["md_mtime"] or 0.0,
+        md_size=r["md_size"] or 0, current=current)
+
+
+def read_subtasks(task_md: str) -> List[ST.Subtask]:
+    """task.md の「## サブタスク」の節（台帳には持たず、画面を出すたびに読む）。更新時刻（ns）と大きさが前に
+    読んだときと同じなら、覚えた結果を使う（返す物は書き換えない）。読めなければ空。"""
+    try:
+        st = os.stat(task_md)
+    except OSError:
+        return []
+    hit = _subtask_cache.get(task_md)
+    if hit is not None and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
+        return hit[2]
+    try:
+        with open(task_md, "rb") as f:
+            found = ST.parse_subtasks(f.read().decode("utf-8", errors="replace"))
+    except OSError:
+        return []
+    if len(_subtask_cache) >= SUBTASK_CACHE_MAX:
+        _subtask_cache.clear()
+    _subtask_cache[task_md] = (st.st_mtime_ns, st.st_size, found)
+    return found
 
 
 def _handoff_reference(r: sqlite3.Row) -> Optional[float]:
@@ -371,11 +423,13 @@ def _task_rows(conn: sqlite3.Connection, live: Dict[str, LiveSession],
     repos = {r["name"]: r["repo_resolved"] or r["repo"] for r in tasks}
     places = _places_by_path(conn, sorted({p for p in repos.values() if p}))
     labels = place_labels(conn, [pid for pid, _ in places.values()])
+    current = current_task(conn)
     rows = [_task_row(r, linked.get(r["name"], []),
                       [u for s in linked.get(r["name"], []) for u in prs.get(s["id"], [])] + _md_prs(r),
                       places.get(repos[r["name"]] or ""), labels, live,
                       said=any(s["id"] in said for s in linked.get(r["name"], [])),
-                      after_handoff=_prompts_after_handoff(conn, r, linked.get(r["name"], []))) for r in tasks]
+                      after_handoff=_prompts_after_handoff(conn, r, linked.get(r["name"], [])),
+                      current=r["name"] == current) for r in tasks]
     rows.sort(key=lambda r: (r.last_at or "", r.name), reverse=True)
     return rows
 
@@ -825,6 +879,10 @@ def task_detail(conn: sqlite3.Connection, name: str, *, live: Dict[str, LiveSess
     for item in folder.documents + folder.work:
         item.cleanup = is_cleanup_candidate(item.path, task_dir, cleanup_patterns)
     md_doc = _docs_by_path(conn, [task_md]).get(task_md)
+    shown_work = _shown_work(folder.work)
+    subtasks = link_subtasks(read_subtasks(task_md),
+                             pinned + folder.documents + shared[:DOC_BUNDLE_LIMIT] + other[:DOC_BUNDLE_LIMIT]
+                             + work_pinned + shown_work, task_dir=task_dir, home=home)
     return TaskDetail(
         row=row, path=task_dir, task_md=task_md, md_mtime=r["md_mtime"], md_size=r["md_size"],
         task_md_doc_id=md_doc["id"] if md_doc else None, created=r["created"],
@@ -834,10 +892,79 @@ def task_detail(conn: sqlite3.Connection, name: str, *, live: Dict[str, LiveSess
         branch=branch, prs=prs, folder_files=folder.documents, folder_cut=folder.cut,
         shared_docs=shared[:DOC_BUNDLE_LIMIT],
         other_docs=other[:DOC_BUNDLE_LIMIT], sessions=_sessions_list(conn, name, live),
-        repo=repo, shared_total=len(shared), other_total=len(other), work_files=_shown_work(folder.work),
+        repo=repo, shared_total=len(shared), other_total=len(other), work_files=shown_work,
         work_total=len(folder.work) + len(work_pinned), pinned=pinned, work_pinned=work_pinned, doc_dirs=_dir_stats(folder.documents),
         work_dirs=_dir_stats(folder.work), pr_said=pr_said, stage_alias=alias, versions=list_versions(conn, name),
-        version_diff=version_diff(conn, name), long_sections=long_sections(sections))
+        version_diff=version_diff(conn, name), long_sections=long_sections(sections), subtasks=subtasks,
+        current=row.current)
+
+
+def link_subtasks(subs: Sequence[ST.Subtask], items: Sequence[TaskFileItem], *, task_dir: str,
+                  home: str) -> List[SubtaskView]:
+    """サブタスクの行と補足に書かれた、カードに並ぶファイル（items）を結ぶ。書き方は、リンク（[名前](パス)）・
+    @パス・ファイルの名前（タスクのフォルダーか置き場所からの相対パス、~ か / で始まるパス、ほかのファイルと重ならない
+    拡張子付きのファイル名）。結んだファイルの行の subtasks に、そのサブタスクの文を足す。"""
+    root = os.path.dirname(task_dir)
+    by_path: Dict[str, TaskFileItem] = {}
+    for item in items:
+        by_path.setdefault(item.path, item)
+    owners: Dict[str, Set[str]] = {}  # 書かれうる名前 → パス
+    for path in by_path:
+        for name in _written_names(path, task_dir, root, home):
+            owners.setdefault(name, set()).add(path)
+    names = sorted(((name, next(iter(paths))) for name, paths in owners.items() if len(paths) == 1),
+                   key=lambda x: -len(x[0]))  # 長い名前から（design-plan.md を plan.md より先に）
+    base_counts: Dict[str, int] = {}
+    for path in by_path:
+        base_counts[os.path.basename(path)] = base_counts.get(os.path.basename(path), 0) + 1
+    views: List[SubtaskView] = []
+    for sub in subs:
+        found: Dict[str, Tuple[int, int]] = {}  # パス → (何行目の文か, 位置)
+        for k, text in enumerate([sub.text] + [t for _, t in sub.notes]):
+            for at, ref in ST.references(text):
+                path = _ref_path(ref, task_dir, home)
+                if path in by_path and path not in found:
+                    found[path] = (k, at)
+            for name, path in names:
+                if path not in found:
+                    at = ST.mention_at(text, name)
+                    if at >= 0:
+                        found[path] = (k, at)
+        docs = []
+        for path, _ in sorted(found.items(), key=lambda x: x[1]):
+            item = by_path[path]
+            if sub.text not in item.subtasks:
+                item.subtasks.append(sub.text)
+            label = os.path.basename(path)
+            if base_counts.get(label, 0) > 1 and T.within(path, task_dir):
+                label = os.path.relpath(path, task_dir)
+            docs.append(SubtaskDoc(label=label, item=item))
+        views.append(SubtaskView(sub=sub, docs=docs))
+    return views
+
+
+def _written_names(path: str, task_dir: str, root: str, home: str) -> List[str]:
+    """サブタスクの行に書かれうる、そのファイルの名前：タスクのフォルダーの中なら相対パス、置き場所の中（共通の資料）
+    なら置き場所からの相対パス、~ の形と絶対パス、拡張子付きで4字以上のファイル名。"""
+    names = [path]
+    if home and T.within(path, home):
+        names.append("~" + path[len(home.rstrip("/")):])
+    for base in (task_dir, root):
+        if path != base and T.within(path, base):
+            names.append(os.path.relpath(path, base))
+            break
+    name = os.path.basename(path)
+    if os.path.splitext(name)[1] and len(name) >= 4:
+        names.append(name)
+    return names
+
+
+def _ref_path(ref: str, task_dir: str, home: str) -> str:
+    """リンクと @ のパスの絶対パス（~ はホーム、相対はタスクのフォルダーから。%XX は戻す）。"""
+    ref = unquote(ref.strip())
+    if ref == "~" or ref.startswith("~/"):
+        ref = home.rstrip("/") + ref[1:]
+    return os.path.normpath(ref if os.path.isabs(ref) else os.path.join(task_dir, ref))
 
 
 # tsuzuki task list（台帳を使わない）

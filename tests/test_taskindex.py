@@ -10,6 +10,7 @@ from tsuzuki.config import Config
 from tsuzuki.indexer import _Places, update
 from tsuzuki.privacy import PRIVACY_HINT
 from tsuzuki.store import get_meta
+from tsuzuki.taskcurrent import current_task, set_current_task
 from tsuzuki.taskindex import forget_task, move_task, refresh_task, sync_tasks
 from tests.fixtures import FakeClaude, allow_system_tmp, count, make_ledger, write_file
 from tests.test_tasks import SAMPLE
@@ -138,6 +139,22 @@ class TaskIndexTest(unittest.TestCase):
         forget_task(self.conn, "2026-11-21-tsv", self.root + "/2026-11-21-tsv")
         self.assertEqual([tuple(r) for r in self.conn.execute("SELECT task, path FROM task_pins")],
                          [("2026-11-20-login", "research-a.md")])
+
+    def test_the_current_task_follows_a_rename_and_goes_with_the_trash(self):
+        self.sync()
+        set_current_task(self.conn, "2026-11-21-csv")
+        forget_task(self.conn, "2026-11-20-login", self.root + "/2026-11-20-login")  # ほかのタスクでは外さない
+        self.assertEqual(current_task(self.conn), "2026-11-21-csv")
+        old = self.root + "/2026-11-21-csv"
+        os.rename(old, self.root + "/2026-11-21-tsv")
+        move_task(self.conn, "2026-11-21-csv", "2026-11-21-tsv", old)
+        self.assertEqual(current_task(self.conn), "2026-11-21-tsv")
+        # フォルダーが見えなくなった回は残し（戻れば元に戻る）、ゴミ箱へ動かしたら外す
+        shutil.rmtree(self.root + "/2026-11-21-tsv")
+        self.sync()
+        self.assertEqual(current_task(self.conn), "2026-11-21-tsv")
+        forget_task(self.conn, "2026-11-21-tsv", self.root + "/2026-11-21-tsv")
+        self.assertIsNone(current_task(self.conn))
 
     def test_move_task_carries_overrides_and_drops_the_old_rows(self):
         self.sync()

@@ -124,10 +124,11 @@ class LayoutRelayTest(unittest.TestCase):
     def test_app_keeps_the_same_ranges_as_the_page(self):
         js = (ROOT / "src" / "tsuzuki" / "ui" / "app.js").read_text(encoding="utf-8")
         swift = (ROOT / "macos" / "Tsuzuki" / "MainWindow.swift").read_text(encoding="utf-8")
-        self.assertIn('const LAYOUT_RANGES = { leftWidth: [160, 420], listWidth: [240, 720] };', js)
+        self.assertIn('const LAYOUT_RANGES = { leftWidth: [160, 420], listWidth: [240, 720], boardWidth: [360, 2400] };', js)
+        self.assertIn('LAYOUT_DEFAULT = { leftWidth: 215, listWidth: 375, boardWidth: 760,', js)
         self.assertIn("const TEXT_SCALES = [0.9, 1, 1.1, 1.2, 1.35, 1.5];", js)
         self.assertIn('const LAYOUT_KEY = "tsuzuki-layout";', js)
-        for part in ("160...420", "240...720", "[0.9, 1, 1.1, 1.2, 1.35, 1.5]", '"tsuzukiLayout"',
+        for part in ("160...420", "240...720", "360...2400, otherwise: 760", "[0.9, 1, 1.1, 1.2, 1.35, 1.5]", '"tsuzukiLayout"',
                      '"tsuzuki-layout"', "message.frameInfo.isMainFrame", "JSONSerialization"):
             self.assertIn(part, swift)
         send = swift[swift.index("func sendTextSize"):swift.index("\n    }\n", swift.index("func sendTextSize"))]

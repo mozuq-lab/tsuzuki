@@ -318,7 +318,7 @@ def task_checks(cfg: Config, *, claude_dir: Path, home: str) -> List[Check]:
         checks.append(Check(names[3], "ok", "（古い）%s/skills の %s に、今の手順（%s）がありません。"
                                             "消してから tsuzuki templates の雛形を置くか、タスクのカードから会話を始める"
                                             "フォルダーに置いてください" % (where, "・".join(stale),
-                                                                     "・".join(SKILL_MARKS[n] for n in stale))))
+                                                                     "・".join(dict.fromkeys(SKILL_MARKS[n] for n in stale)))))
     elif not missing:
         checks.append(Check(names[3], "ok", "3つともあります"))
     else:

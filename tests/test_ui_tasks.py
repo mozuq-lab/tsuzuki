@@ -9,10 +9,12 @@ from html.parser import HTMLParser
 from tsuzuki.render import fmt_local
 from tsuzuki.retention import iso_utc
 from tsuzuki.tasks import STAGES, TaskFile, stage_label
-from tsuzuki.taskviews import DirStat, TaskDetail, TaskFileItem, TaskRow, TaskSessionItem
+from tsuzuki.subtasks import parse_subtasks
+from tsuzuki.taskviews import DirStat, SubtaskDoc, SubtaskView, TaskDetail, TaskFileItem, TaskRow, TaskSessionItem
 from tsuzuki.config import Config
-from tsuzuki.ui_tasks import (DOC_PROMPT_DEFAULT, WORKSPACE_NOTE, CardPrep, at_reference, frag_new_task, frag_task_card, frag_task_settings, frag_task_filters,
+from tsuzuki.ui_tasks import (DOC_PROMPT_DEFAULT, NO_SUBTASKS, WORKSPACE_NOTE, CardPrep, at_reference, frag_new_task, frag_task_card, frag_task_settings, frag_task_filters,
                               frag_task_file, frag_task_list)
+from tsuzuki.ui_board import frag_task_board
 from tsuzuki.workfile import FileText
 from tsuzuki.views import SessionRow
 from tests.fixtures import sid, t
@@ -25,12 +27,16 @@ TASK = ROOT + "/2026-11-20-a"
 EVIL = '<script>alert(1)</script>"\'><img src=x onerror=alert(1)>&amp;'
 EVIL_NAME = '2026-11-20-x" onclick="alert(1)'
 EVIL_FILE = '<img src=x onerror=alert(1)>"\'&amp;.md'
+# 一覧の見出しの「一覧・ボード」（一覧を出しているとき）
+LIST_SWITCH = ('<span class="viewsw" role="group" aria-label="タスクの表示"><button class="vw on" data-action="task-board" '
+               'data-board="" aria-pressed="true">一覧</button><button class="vw" data-action="task-board" '
+               'data-board="1" aria-pressed="false">ボード</button></span>')
 
 ALLOWED_TAGS = {"div", "span", "em", "h4", "button", "br", "p", "ul", "ol", "li", "pre", "code", "blockquote", "hr",
                 "table", "thead", "tbody", "tr", "th", "td", "strong", "a", "h1", "h2", "h3", "h5", "h6", "input",
-                "form", "label", "select", "option", "textarea", "details", "summary"}
+                "form", "label", "select", "option", "textarea", "details", "summary", "progress"}
 ALLOWED_ATTRS = {"class", "id", "disabled", "title", "href", "rel", "target", "align", "start", "aria-label", "type",
-                 "aria-expanded", "aria-pressed",
+                 "aria-expanded", "aria-pressed", "role", "draggable", "max",
                  "name", "value", "required", "maxlength", "placeholder", "autocomplete", "spellcheck", "rows", "hidden", "selected"}
 
 
@@ -417,7 +423,7 @@ class UiTasksTest(SafeMarkup, unittest.TestCase):
         m = self.assertSafe(html)
         head = re.search(r'<div class="listhead"><span>([^<]*)</span>(.*?)</div>', html)
         self.assertEqual(head.group(1), "進行中と待ち 4件 ・ 最近動いた順")
-        self.assertEqual(head.group(2), '<button class="btn" data-action="new-task">＋ 新しいタスク</button>')
+        self.assertEqual(head.group(2), LIST_SWITCH + '<button class="btn" data-action="new-task">＋ 新しいタスク</button>')
         self.assertEqual(re.findall(r'<div class="grp">([^<]*)</div>', html), ["進行中 3", "待ち 1"])
         self.assertEqual(m.values("data-task"), ["2026-11-20-a", "2026-11-21-b", "2026-11-18-d", "2026-11-19-c"])
         self.assertIn('<div class="row on" data-task="2026-11-21-b">', html)
@@ -629,8 +635,9 @@ class UiTasksTest(SafeMarkup, unittest.TestCase):
                      '<div class="k">ブランチ・PR</div><div class="v">fix/session-timeout ・ <a href="https://github.com/'
                      'o/web-app/pull/134" rel="noopener noreferrer" target="_blank">PR #134</a></div>'):
             self.assertIn(part, html)
-        # 目的は出さない
-        self.assertNotIn("期限を延ばす", html)
+        # 目的は欄には出さず、題の下に1行で出す
+        self.assertEqual(html.count("期限を延ばす"), 1)
+        self.assertIn('<div class="purpose"><span class="lab">目的</span>期限を延ばす</div>', html)
         none = frag_task_card(make_detail(row=make_row(ticket=None), ticket_links=[], branch=None,
                                           sections={"待っていること": "経理の回答\n- 締め日"}), resume_default="vscode")
         self.assertIn('<div class="k">チケット</div><div class="v none">チケットなし</div>', none)
@@ -1150,18 +1157,129 @@ class UiTasksTest(SafeMarkup, unittest.TestCase):
         self.assertLess(foot.index('data-action="task-settings"'), foot.index('data-action="task-trash"'))
         self.assertIn("設定を変える</button>", foot)
 
+    # サブタスク・目的・今のタスク
+
+    def test_list_puts_the_current_task_first(self):
+        rows = [make_row(name="a", title="A", purpose="期限を延ばす", sub_done=1, sub_total=3),
+                make_row(name="w", title="W", status="waiting", current=True),
+                make_row(name="d", title="D", status="done", stage="完了")]
+        html = frag_task_list(rows, selected="w", status="all")
+        m = self.assertSafe(html)
+        self.assertEqual(m.values("data-task"), ["w", "a", "d"])
+        self.assertEqual(re.findall(r'<div class="grp[^"]*">([^<]*)</div>', html), ["今のタスク", "進行中 1", "完了 1"])
+        self.assertIn('<div class="grp cur">今のタスク</div><div class="row on" data-task="w">', html)
+        a = html[html.index('data-task="a"'):html.index('data-task="d"')]
+        self.assertIn('<div class="row" data-task="a" title="目的：期限を延ばす">', html)
+        self.assertIn(' ・ <span class="subp">サブタスク 1/3</span>', a)
+        self.assertNotIn("サブタスク", html[html.index('data-task="d"'):])  # サブタスクがなければ出さない
+
+    def test_card_purpose_folds_when_it_has_more_lines(self):
+        html = frag_task_card(make_detail(sections={"目的": "- 期限を **延ばす**\n- 夜間も切れない", "現在地": "x"}),
+                              resume_default="vscode")
+        self.assertIn('<details class="purpose"><summary><span class="lab">目的</span>期限を <strong>延ばす</strong>'
+                      '</summary><div class="md"><ul><li>期限を <strong>延ばす</strong></li><li>夜間も切れない</li></ul>'
+                      '</div></details>', html)
+        self.assertLess(html.index('class="purpose"'), html.index('<div class="btns">'))
+        none = frag_task_card(make_detail(sections={"現在地": "x"}), resume_default="vscode")
+        self.assertNotIn("purpose", none)
+
+    def test_card_current_button(self):
+        off = frag_task_card(make_detail(), resume_default="vscode")
+        self.assertIn('会話 2<button class="more cur" data-action="task-current" data-on="true" aria-pressed="false">'
+                      '☆ 今のタスクにする</button></div>', off)
+        on = frag_task_card(make_detail(current=True), resume_default="vscode")
+        self.assertIn('<button class="more cur on" data-action="task-current" data-on="false" aria-pressed="true" '
+                      'title="今のタスクから外す">★ 今のタスク</button>', on)
+
+    def subtask_views(self):
+        subs = parse_subtasks("## サブタスク\n\n- [x] 期限の決まり方を調べる\n- [/] 延長の **設計** をまとめる\n"
+                              "  - [x] 案を出す\n  - [ ] 決める\n  - 夜間の扱い\n- [ ] 結合テスト\n- [-] 古い案\n")
+        research = make_detail().folder_files[1]
+        work = file_item(TASK + "/check.sql", rel_path="check.sql", ext=".sql")
+        gone = file_item(HOME + "/old/gone.md", missing=True, doc_id=30)
+        docs = {0: [SubtaskDoc("research-expiry.md", research)],
+                1: [SubtaskDoc("check.sql", work), SubtaskDoc("gone.md", gone)]}
+        return [SubtaskView(sub=sub, docs=docs.get(sub.index, [])) for sub in subs]
+
+    def test_card_subtask_board(self):
+        html = frag_task_card(make_detail(subtasks=self.subtask_views()), resume_default="vscode", home=HOME)
+        m = self.assertSafe(html)
+        section = html[html.index('<div class="subtasks">'):html.index('<div class="box">')]
+        self.assertLess(html.index('<div class="steps'), html.index('<div class="subtasks">'))
+        self.assertIn('<div class="sec subhead">サブタスク <span class="subp">1/3 済み</span><progress class="subbar" '
+                      'value="1" max="3"></progress><button class="more" data-action="subtask-add">＋ 足す</button></div>',
+                      section)
+        self.assertIn('<form class="subtask-form" autocomplete="off" hidden><input name="text" maxlength="300" required="" '
+                      'aria-label="足すサブタスク"', section)
+        cols = re.findall(r'<div class="sub-col" data-state="(\w+)"><div class="ch">([^<]*)<em>(\d+)</em>', section)
+        self.assertEqual(cols, [("todo", "未着手 ", "1"), ("doing", "進行中 ", "1"), ("done", "済み ", "2")])
+        cards = [(a["class"], a["data-sub"], a["data-text"]) for tag, a in m.tags if "data-sub" in a]
+        self.assertEqual(cards, [("sub todo", "2", "結合テスト"), ("sub doing", "1", "延長の **設計** をまとめる"),
+                                 ("sub done", "0", "期限の決まり方を調べる"), ("sub dropped", "3", "古い案")])
+        doing = section[section.index('data-sub="1"'):section.index('data-sub="0"')]
+        self.assertIn('<div class="sx">延長の <strong>設計</strong> をまとめる <span class="steps-n">1/2</span></div>', doing)
+        self.assertIn('<div class="sdocs"><span class="sdoc" title="{t}/check.sql" data-file="check.sql">check.sql</span>'
+                      '<span class="sdoc gone" title="~/old/gone.md">gone.md</span></div>'.format(t="~/tasks/2026-11-20-a"),
+                      doing)
+        self.assertIn('<div class="snotes"><div class="sn"><span class="mk">✓</span>案を出す</div><div class="sn">'
+                      '<span class="mk">□</span>決める</div><div class="sn"><span class="mk">・</span>夜間の扱い</div></div>',
+                      doing)
+        self.assertEqual(re.findall(r'data-action="subtask-state" data-state="(\w+)">([^<]*)<', doing),
+                         [("done", "✓ 済み"), ("todo", "↩ 未着手へ")])
+        done = section[section.index('data-sub="0"'):]
+        self.assertIn('<span class="sdoc" title="{t}/research-expiry.md" data-doc="12">research-expiry.md</span>'.format(
+            t="~/tasks/2026-11-20-a"), done)
+        self.assertIn('<div class="sx"><span class="tag dropped">やめた</span>古い案</div>', done)
+        self.assertEqual(re.findall(r'data-action="subtask-state" data-state="(\w+)">', done), ["todo", "todo"])
+        todo = section[section.index('data-sub="2"'):section.index('data-sub="1"')]
+        self.assertEqual(re.findall(r'data-action="subtask-state" data-state="(\w+)">', todo), ["doing", "done"])
+
+    def test_card_without_subtasks(self):
+        html = frag_task_card(make_detail(), resume_default="vscode")
+        section = html[html.index('<div class="subtasks">'):html.index('<div class="box">')]
+        self.assertIn('<div class="sec subhead">サブタスク <button class="more" data-action="subtask-add">＋ 足す</button>',
+                      section)
+        self.assertIn('<div class="none">%s</div>' % NO_SUBTASKS, section)
+        self.assertNotIn("sub-board", section)
+        done = frag_task_card(make_detail(row=make_row(status="done", stage="完了")), resume_default="vscode")
+        self.assertNotIn('class="subtasks"', done)  # 完了したタスクで、サブタスクがなければ出さない
+
+    def test_file_rows_name_their_subtasks(self):
+        doc = file_item(TASK + "/research-expiry.md", rel_path="research-expiry.md", title="期限の調査", doc_id=12)
+        doc.subtasks = ["期限を調べる", "<b>比べる</b> と **まとめる**"]
+        other = file_item(HOME + "/dev/web-app/docs/api.md", title="API 一覧", relation="読んだ", doc_id=14)
+        other.subtasks = ["API を見る"]
+        work = file_item(TASK + "/check.sql", rel_path="check.sql", ext=".sql")
+        work.subtasks = ["確かめる"]
+        html = frag_task_card(make_detail(folder_files=[doc], other_docs=[other], work_files=[work], work_total=1),
+                              resume_default="vscode")
+        self.assertSafe(html)
+        # 行の最後（ほかの場所の資料は「タスクへコピー」の前）に、2行目として置く
+        self.assertIn('<span class="sz"></span><span class="subs" title="サブタスク：期限を調べる\nサブタスク：&lt;b&gt;'
+                      '比べる&lt;/b&gt; と **まとめる**">▸ 期限を調べる ・ &lt;b&gt;比べる&lt;/b&gt; と <strong>まとめる'
+                      '</strong></span></div>', html)
+        self.assertIn('<span class="subs" title="サブタスク：API を見る">▸ API を見る</span><button class="cp" '
+                      'data-action="task-copy-doc" data-doc="14">タスクへコピー</button></div>', html)
+        self.assertIn('<span class="sz"></span><span class="subs" title="サブタスク：確かめる">▸ 確かめる</span></div>', html)
+        self.assertEqual(html.count('class="subs"'), 3)  # サブタスクに書かれていない行には出さない
+
     # エスケープ
 
     def test_every_fragment_escapes_hostile_text(self):
         row = make_row(name=EVIL_NAME, title=EVIL, ticket=EVIL, place_label=EVIL, line2=EVIL, line2_label=EVIL,
-                       pr_numbers=[EVIL], status="waiting")
+                       pr_numbers=[EVIL], status="waiting", purpose=EVIL, sub_now=EVIL, sub_done=1, sub_total=2,
+                       current=True)
         evil_file = file_item(TASK + "/" + EVIL_FILE, rel_path=EVIL_FILE, kind=EVIL, kind_label=EVIL, title=EVIL,
                               excerpt=EVIL, relation=EVIL, doc_id=5)
         evil_nested = file_item(TASK + "/" + EVIL + "/" + EVIL_FILE, rel_path=EVIL + "/" + EVIL_FILE, kind=EVIL,
                                 kind_label=EVIL, title=EVIL, relation=EVIL, ext=EVIL)
+        evil_file.subtasks = [EVIL]
+        evil_subs = [SubtaskView(sub=sub, docs=[SubtaskDoc(EVIL, evil_file), SubtaskDoc(EVIL, evil_nested)])
+                     for sub in parse_subtasks("## サブタスク\n\n- [/] %s\n  - [x] %s\n- [-] %s\n" % (EVIL, EVIL, EVIL))]
         detail = make_detail(
             row=row, path=ROOT + "/" + EVIL_NAME, task_md=ROOT + "/" + EVIL_NAME + "/task.md", created=EVIL,
-            updated_at=EVIL, sections={k: EVIL for k in ("現在地", "次の一手", "待っていること", "決めたこと")},
+            updated_at=EVIL, sections={k: EVIL for k in ("目的", "現在地", "次の一手", "待っていること", "決めたこと")},
+            subtasks=evil_subs, current=True,
             after=(EVIL, EVIL), warnings=[EVIL], ticket_links=[(EVIL, EVIL), (EVIL, None)], branch=EVIL, prs=[EVIL, "https://x.example/" + EVIL],
             folder_files=[evil_file, evil_nested], shared_docs=[evil_file], other_docs=[evil_file], pinned=[evil_file],
             work_files=[evil_nested], work_total=1,
@@ -1170,6 +1288,9 @@ class UiTasksTest(SafeMarkup, unittest.TestCase):
             "filters": frag_task_filters({"open": 1, "done": 0, "all": 1}, [(4, EVIL, 1)], status="open", place=4,
                                          shared_place=7),
             "list": frag_task_list([row], selected=EVIL_NAME, status="open"),
+            "board": frag_task_board([row, make_row(name=EVIL, title=EVIL, stage=EVIL, purpose=EVIL + "\n" + EVIL)],
+                                     status="open"),
+            "purpose": frag_task_card(make_detail(row=row, sections={"目的": EVIL + "\n" + EVIL}), resume_default="vscode"),
             "card": frag_task_card(detail, resume_default="vscode", home=HOME),
             "new": frag_new_task([(EVIL, EVIL)]),
             "settings": frag_task_settings(EVIL_NAME, TaskFile(title=EVIL, repo=EVIL), EVIL, repos=[(EVIL, EVIL)],
@@ -1180,6 +1301,8 @@ class UiTasksTest(SafeMarkup, unittest.TestCase):
                 m = self.assertSafe(fragment)
                 self.assertIn(EVIL, m.text)
         self.assertEqual(Markup(fragments["list"]).values("data-task"), [EVIL_NAME])
+        self.assertEqual(Markup(fragments["board"]).values("data-task"), [EVIL, EVIL_NAME])  # 読めない段階は最初の列
+        self.assertIn(EVIL, Markup(fragments["card"]).values("data-text"))
         self.assertEqual(Markup(fragments["card"]).values("data-task"), [EVIL_NAME])
         self.assertIn(EVIL, Markup(fragments["new"]).values("value"))
         self.assertNotIn("href", fragments["card"].replace('href="https://x.example/', ""))
