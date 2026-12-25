@@ -17,7 +17,7 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 from tsuzuki import subtasks as ST
 from tsuzuki.render import fmt_local, render_inline, render_markdown, render_plain, render_pre
 from tsuzuki.retention import iso_utc
-from tsuzuki.resume import doc_prompt
+from tsuzuki.resume import conversation_prompt, doc_prompt
 from tsuzuki.tasks import (SHARED_DIR, STAGES, TaskFile, at_reference, no_waiting, stage_label, ticket_numbers,
                            within)
 from tsuzuki.taskviews import (AFTER_HANDOFF_MANY, DOC_BUNDLE_LIMIT, STATUS_LABELS, WORK_FILES_LIMIT, DirStat, SubtaskView,
@@ -47,6 +47,8 @@ NOT_IN_LEDGER = "台帳にない資料はコピーできません"
 NOT_INDEXED = "task.md はまだ台帳に入っていません"
 DOC_CONVERSATION = "この資料で新しい会話"
 DOC_PROMPT_DEFAULT = "@{doc} を読んで、書かれている作業を進めてください。"  # config.Config.doc_conversation_prompt と同じ
+# config.Config.subtask_conversation_prompt と同じ
+SUBTASK_PROMPT_DEFAULT = "@{task_md} を読んで、サブタスク「{subtask}」を進めてください。"
 CLEANUP_TIP = "名前が片付け候補の形（設定 cleanup_patterns）に合うファイルです。いらなければゴミ箱へ"
 DOC_BUNDLE_SHOWN = 10  # 共通の資料とほかの場所の資料を、初めに見せる数（残りは「ほか N件を出す」で開く）
 _PR_NUMBER = re.compile(r"/(\d+)/?$")
@@ -274,7 +276,7 @@ def _line2(r: TaskRow) -> str:
 
 def frag_task_card(d: TaskDetail, *, resume_default: str, home: Optional[str] = None,
                    vscode_terminal: bool = False, prep: Optional[CardPrep] = None,
-                   doc_prompt: str = DOC_PROMPT_DEFAULT) -> str:
+                   doc_prompt: str = DOC_PROMPT_DEFAULT, subtask_prompt: str = SUBTASK_PROMPT_DEFAULT) -> str:
     """タスクのカード：題と3つのボタン、目的、段階と待ち、サブタスク、現在地と次の一手、待っていること・
     決めたこと・チケット・ブランチと PR、会話、資料（3つの束）、一番下の「設定を変える」と「ゴミ箱に入れる」、
     注意の順。data-mtime は task.md の更新時刻を
@@ -282,7 +284,8 @@ def frag_task_card(d: TaskDetail, *, resume_default: str, home: Optional[str] = 
     vscode_terminal は拡張 Tsuzuki Terminal を入れてあるか（入れてあれば、新しい会話のボタンが1つ増える）。
     prep は「Claude で使う準備」（まだ整っていない項目があるときだけ、フィールドの下に畳んで出す）。
     doc_prompt は資料の行の「この資料で新しい会話」の依頼の雛形（設定 doc_conversation_prompt。{doc} に資料が入る）。
-    依頼は行のボタン（data-prompt）に、開き方（data-hows）はカードに持たせ、入力欄は画面が行の下に作る。"""
+    依頼は行のボタン（data-prompt）に、開き方（data-hows）はカードに持たせ、入力欄は画面が行の下に作る。
+    subtask_prompt はサブタスクから始める会話の依頼の雛形（subtask_box）。"""
     row = d.row
     boxed = [w for w in d.warnings if w == NO_CURRENT]
     notes = [w for w in d.warnings if w != NO_CURRENT]
@@ -291,10 +294,9 @@ def frag_task_card(d: TaskDetail, *, resume_default: str, home: Optional[str] = 
                   + _button("Finder で開く", "more", ("data-action", "open-task")),
                   _e(_period(_date_iso(d.created), row.last_at, days=True)),
                   "会話 %s" % _n(row.n_sessions) if row.n_sessions else ""]) + _current_button(d.current)
-    hows = [resume_default] + (["vscode-terminal"] if vscode_terminal and resume_default != "vscode-terminal" else []) \
-        + (["copy"] if resume_default != "copy" else [])
     out = ["<div%s>" % _attrs(("class", "task-card"), ("data-task", row.name), ("data-mtime", repr(d.md_mtime)),
-                              ("data-size", d.md_size), ("data-hows", ",".join(hows))),
+                              ("data-size", d.md_size),
+                              *subtask_box(d.task_md, conversation_hows(resume_default, vscode_terminal), subtask_prompt)),
            '<div class="dh"><div class="head"><h4>%s</h4><div class="meta">%s</div></div><div class="btns">%s</div>'
            '</div>' % (_e(row.title), meta, _card_buttons(d, resume_default, vscode_terminal)),
            _purpose(d.sections.get("目的")),
@@ -305,6 +307,17 @@ def frag_task_card(d: TaskDetail, *, resume_default: str, home: Optional[str] = 
     out += ['<div class="notice">%s</div>' % _e(note) for note in notes]
     out.append("</div>")
     return "".join(out)
+
+
+def conversation_hows(default: str, vscode_terminal: bool) -> List[str]:
+    """依頼を書き換えて始める会話（資料・サブタスク）の開き方：既定、拡張を入れてあれば VS Code のターミナル、コピー。"""
+    return [default] + [how for how, on in (("vscode-terminal", vscode_terminal), ("copy", True)) if on and how != default]
+
+
+def subtask_box(task_md: str, hows: Sequence[str], template: str) -> List[Attr]:
+    """カードの外枠とボードの行が持つ、サブタスクから会話を始めるための値：開き方と、依頼の雛形。雛形の task.md は
+    ここでパスに替え、{subtask} は画面が、押した札の文に替える。"""
+    return [("data-hows", ",".join(hows)), ("data-sub-prompt", conversation_prompt(template, task_md))]
 
 
 def _current_button(on: bool) -> str:
@@ -359,6 +372,7 @@ _SUB_MOVES = {"todo": (("doing", "▶ 始める"), ("done", "✓ 済み")), "doi
               "done": (("todo", "↩ 戻す"),), "dropped": (("todo", "↩ 戻す"),)}
 
 
+SUB_MORE = "文を直す・会話を始める・やめにする・消す"  # 札の「⋯」（押すと、札の下に欄を出す。欄は画面が作る）
 SUB_COLUMNS = (("todo", "未着手"), ("doing", "進行中"), ("done", "済み"))  # サブタスクの列：(状態, 見出し)
 
 
@@ -377,12 +391,13 @@ def subtask_form(hint: str) -> str:
 
 
 def subtask_card(sub: ST.Subtask, extra: str = "") -> str:
-    """サブタスクの札：文、extra（カードでは、書かれた資料の札と補足の行）、状態を変えるボタン。data-text は書く前に
+    """サブタスクの札：文、extra（カードでは、書かれた資料の札と補足の行）、状態を変えるボタンと「⋯」。data-text は書く前に
     サーバーが行の文と比べる（変わっていれば書かない）。カードとボードで使う。"""
     steps_done, steps_total = sub.steps
     steps = ' <span class="steps-n">%s</span>' % _e("%d/%d" % (steps_done, steps_total)) if steps_total else ""
     moves = "".join(_button(label, "more", ("data-action", "subtask-state"), ("data-state", state))
-                    for state, label in _SUB_MOVES[sub.state])
+                    for state, label in _SUB_MOVES[sub.state]) + _button(
+        "⋯", "more sub-more", ("data-action", "subtask-more"), ("aria-label", SUB_MORE), ("title", SUB_MORE))
     dropped = '<span class="tag dropped">やめた</span>' if sub.state == "dropped" else ""
     return '<div%s><div class="sx">%s%s%s</div>%s<div class="sbtns">%s</div></div>' % (
         _attrs(("class", "sub " + sub.state), ("draggable", "true"), ("data-sub", sub.index), ("data-text", sub.text)),

@@ -115,6 +115,44 @@ class SetStateTest(unittest.TestCase):
             ST.set_state(TEXT, 2, "finished", "件数をそろえる")
 
 
+class SetTextTest(unittest.TestCase):
+    def test_changes_only_the_words_of_that_line(self):
+        self.assertEqual(ST.set_text(TEXT, 1, "作りを決める", "画面の作りを決める"),
+                         TEXT.replace("- [/] 画面の作りを決める\n", "- [/] 作りを決める\n"))
+        self.assertEqual(ST.set_text(TEXT, 4, "箱はないまま", "箱のない行"), TEXT.replace("- 箱のない行\n", "- 箱はないまま\n"))
+        self.assertEqual(ST.set_text(TEXT, 6, "番号", "番号の印"), TEXT.replace("1. [ ] 番号の印\n", "1. [ ] 番号\n"))
+        text = "\ufeff## サブタスク\r\n-  [ ]  二つの空白  \r\n- [x] 最後"
+        self.assertEqual(ST.set_text(text, 0, "空白", "二つの空白"), "\ufeff## サブタスク\r\n-  [ ]  空白  \r\n- [x] 最後")
+        self.assertEqual(ST.set_text(text, 1, "[x] から始まる文", "最後"),
+                         "\ufeff## サブタスク\r\n-  [ ]  二つの空白  \r\n- [x] [x] から始まる文")
+
+    def test_refuses_a_changed_line_and_words_that_read_differently(self):
+        with self.assertRaises(ST.SubtaskMismatch):
+            ST.set_text(TEXT, 2, "x", "件数")
+        for title in ("[x] 済みになってしまう", "[ ] 箱ができてしまう", "", "一行目\n- [ ] 二行目"):
+            with self.subTest(title=title), self.assertRaises(ST.BadSubtaskText):
+                ST.set_text(TEXT, 4, title, "箱のない行")
+
+
+class RemoveTest(unittest.TestCase):
+    def test_removes_only_that_line(self):
+        self.assertEqual(ST.remove_subtask(TEXT, 2, "件数をそろえる"), TEXT.replace("- [ ] 件数をそろえる\n", ""))
+        self.assertEqual(ST.remove_subtask("\ufeff## サブタスク\r\n- [ ] a\r\n- [ ] b", 1, "b"),
+                         "\ufeff## サブタスク\r\n- [ ] a\r\n")
+        self.assertEqual(ST.remove_subtask("## サブタスク\n- [ ] a\n\n## 現在地\n", 0, "a"), "## サブタスク\n\n## 現在地\n")
+
+    def test_refuses_when_following_lines_would_be_left_behind(self):
+        # 補足は、消した行の前のサブタスクの物に変わってしまう
+        for index, expect in ((1, "画面の作りを決める"), (6, "番号の印")):
+            with self.subTest(expect=expect), self.assertRaises(ST.SubtaskHasNotes):
+                ST.remove_subtask(TEXT, index, expect)
+        for rest in ("続きの行\n", "\n  ```\n  code\n  ```\n", "\t補足\n"):
+            with self.subTest(rest=rest), self.assertRaises(ST.SubtaskHasNotes):
+                ST.remove_subtask("## サブタスク\n- [ ] a\n- [ ] b\n" + rest, 1, "b")
+        with self.assertRaises(ST.SubtaskMismatch):
+            ST.remove_subtask(TEXT, 2, "件数")
+
+
 class AddTest(unittest.TestCase):
     def test_appends_after_the_last_line_of_the_section(self):
         out = ST.add_subtask(TEXT, "新しいこと")

@@ -1,4 +1,4 @@
-"""task.md の「## サブタスク」の節：チェックリストを読み、1行だけを書き換えた全文と、1行を足した全文を作る。
+"""task.md の「## サブタスク」の節：チェックリストを読み、1行だけを書き換えた・消した全文と、1行を足した全文を作る。
 
 ファイルは読み書きしない（読むのは taskviews、書くのは taskwrite）。tsuzuki パッケージのほかのモジュールは、
 見出しとコードの囲みの決まりを合わせるために tasks だけを import する。
@@ -31,6 +31,14 @@ _ITEM = re.compile(r"^(?P<indent>[ \t]*)(?P<bullet>[-*+]|[0-9]{1,9}[.)])(?P<gap>
 
 class SubtaskMismatch(ValueError):
     """書き換えるサブタスクが見つからないか、その文が画面に出したときと違う。"""
+
+
+class SubtaskHasNotes(ValueError):
+    """消すサブタスクに、続きの行（補足）がある。"""
+
+
+class BadSubtaskText(ValueError):
+    """書くと、1つのサブタスクとして読めなくなる文。"""
 
 
 @dataclass
@@ -66,10 +74,7 @@ def set_state(text: str, index: int, state: str, expect: str) -> str:
     if state not in STATES:
         raise ValueError("サブタスクの状態が正しくありません: %s" % state)
     bom, lines = _split(text)
-    found = _parse(lines)
-    if not 0 <= index < len(found) or found[index].text != expect:
-        raise SubtaskMismatch()
-    sub = found[index]
+    sub = _find(_parse(lines), index, expect)
     raw = lines[sub.line]
     body = _bare(raw)
     m = _ITEM.match(body)
@@ -80,6 +85,47 @@ def set_state(text: str, index: int, state: str, expect: str) -> str:
     box = "[%s]" % MARKS[state]
     lines[sub.line] = head + (box + rest[3:] if sub.boxed else box + " " + rest) + raw[len(body):]
     return bom + "".join(lines)
+
+
+def set_text(text: str, index: int, title: str, expect: str) -> str:
+    """index 番目のサブタスクの文を title にした全文。箱・字下げ・行末の空白と、ほかの行はそのまま。そのサブタスクが
+    ないか、文が expect と違えば SubtaskMismatch。書くと読み方が変わる文（箱のない行を [x] で始めるなど）なら
+    BadSubtaskText。"""
+    bom, lines = _split(text)
+    before = _parse(lines)
+    sub = _find(before, index, expect)
+    raw = lines[sub.line]
+    m = _ITEM.match(_bare(raw))
+    if m is None:  # _parse が読めた行なので起きない
+        raise SubtaskMismatch()
+    lines[sub.line] = raw[:m.start("text")] + title + raw[m.end("text"):]
+    after = _parse(lines)
+    if len(after) != len(before) or (after[index].text, after[index].state, after[index].boxed) != (
+            title, sub.state, sub.boxed):
+        raise BadSubtaskText()
+    return bom + "".join(lines)
+
+
+def remove_subtask(text: str, index: int, expect: str) -> str:
+    """index 番目のサブタスクの行を消した全文（ほかの行はそのまま）。そのサブタスクがないか、文が expect と違えば
+    SubtaskMismatch。続きの行（字下げした行か、すぐ下の行）があれば、それだけが残って前のサブタスクの物になるので
+    SubtaskHasNotes。"""
+    bom, lines = _split(text)
+    found = _parse(lines)
+    sub = _find(found, index, expect)
+    bounds = _section(lines)
+    end = found[index + 1].line if index + 1 < len(found) else bounds[1] if bounds else len(lines)
+    rest = [_bare(line) for line in lines[sub.line + 1:end]]
+    if (rest and rest[0].strip()) or any(line.strip() and line[0] in " \t" for line in rest):
+        raise SubtaskHasNotes()
+    del lines[sub.line]
+    return bom + "".join(lines)
+
+
+def _find(found: Sequence[Subtask], index: int, expect: str) -> Subtask:
+    if not 0 <= index < len(found) or found[index].text != expect:
+        raise SubtaskMismatch()
+    return found[index]
 
 
 def add_subtask(text: str, title: str) -> str:

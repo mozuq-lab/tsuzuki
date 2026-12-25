@@ -258,6 +258,79 @@ class SubtaskWriteTest(_TmpCase):
         self.assertEqual(self.md.read_text(encoding="utf-8"),
                          "# x\n\n## 目的\nやる\n\n## サブタスク\n- [ ] 調べる\n\n## 現在地\nここ\n")
 
+    def test_edits_and_removes_one_line(self):
+        st = self.md.stat()
+        taskwrite.set_subtask_text(self.md, self.root, index=0, text=" 調べ直す ", expect_text="調べる",
+                                   expect_mtime=st.st_mtime, expect_size=st.st_size)
+        edited = self.TEXT.replace("- [ ] 調べる", "- [ ] 調べ直す")
+        self.assertEqual(self.md.read_text(encoding="utf-8"), edited)
+        with self.assertRaises(TaskWriteError) as cm:  # 古い時刻と大きさ
+            taskwrite.remove_subtask(self.md, self.root, index=0, expect_text="調べ直す", expect_mtime=st.st_mtime,
+                                     expect_size=st.st_size)
+        self.assertEqual(str(cm.exception), CHANGED)
+        taskwrite.remove_subtask(self.md, self.root, index=1, expect_text="作る")
+        self.assertEqual(self.md.read_text(encoding="utf-8"), edited.replace("- [/] 作る\n", ""))
+
+    def test_edit_and_remove_say_why_they_refuse(self):
+        long = "あ" * 400
+        self.md.write_text("## サブタスク\n- 箱なし\n  補足\n- [ ] %s\n" % long, encoding="utf-8")
+        before = self.md.read_bytes()
+        for call, message in (
+                (lambda: taskwrite.remove_subtask(self.md, self.root, index=0, expect_text="箱なし"),
+                 taskwrite.SUBTASK_HAS_NOTES),
+                (lambda: taskwrite.set_subtask_text(self.md, self.root, index=0, text="[x] 済み", expect_text="箱なし"),
+                 taskwrite.BAD_SUBTASK_TEXT),
+                (lambda: taskwrite.set_subtask_text(self.md, self.root, index=0, text="a\nb", expect_text="箱なし"),
+                 "サブタスクに改行や制御文字は使えません"),
+                (lambda: taskwrite.set_subtask_text(self.md, self.root, index=0, text="い" * 301, expect_text="箱なし"),
+                 "サブタスクは 300 字までにしてください"),
+                (lambda: taskwrite.set_subtask_text(self.md, self.root, index=1, text=long + "い", expect_text=long),
+                 "サブタスクは 400 字までにしてください")):
+            with self.subTest(message=message), self.assertRaises(TaskWriteError) as cm:
+                call()
+            self.assertEqual(str(cm.exception), message)
+        self.assertEqual(self.md.read_bytes(), before)
+        # もう上限より長い文は、今の長さまでなら直せる
+        taskwrite.set_subtask_text(self.md, self.root, index=1, text="い" * 400, expect_text=long)
+        self.assertIn("い" * 400, self.md.read_text(encoding="utf-8"))
+
+    def test_undo_brings_back_every_byte(self):
+        raw = "\ufeff---\r\nstage: 実装\r\n---\r\n## サブタスク\r\n-  [ ] 調べる  \r\n".encode("utf-8")
+        for write in (lambda: set_fields(self.md, self.root, {"stage": "完了"}),
+                      lambda: set_waiting(self.md, self.root, waiting=True, reason="返事"),
+                      lambda: taskwrite.add_subtask(self.md, self.root, text="作る"),
+                      lambda: taskwrite.set_subtask_state(self.md, self.root, index=0, state="done", expect_text="調べる"),
+                      lambda: taskwrite.remove_subtask(self.md, self.root, index=0, expect_text="調べる")):
+            self.md.write_bytes(raw)
+            os.chmod(self.md, 0o640)
+            edit = write()
+            self.assertEqual((edit.before, edit.after, edit.mtime),
+                             (raw, self.md.read_bytes(), self.md.stat().st_mtime))
+            self.assertNotEqual(edit.before, edit.after)
+            taskwrite.undo_edit(self.md, self.root, edit)
+            self.assertEqual(self.md.read_bytes(), raw)
+            self.assertEqual(stat.S_IMODE(self.md.stat().st_mode), 0o640)
+
+    def test_undo_never_drops_what_was_written_later(self):
+        edit = taskwrite.add_subtask(self.md, self.root, text="確かめる")
+        with open(self.md, "a", encoding="utf-8") as f:
+            f.write("Claude が書き足した\n")
+        later = self.md.read_bytes()
+        with self.assertRaises(TaskWriteError) as cm:
+            taskwrite.undo_edit(self.md, self.root, edit)
+        self.assertEqual(str(cm.exception), taskwrite.UNDO_STALE)
+        self.assertEqual(self.md.read_bytes(), later)
+        # 時刻が同じでも中身が違えば戻さない。中身が同じでも、時刻が違えば（書き直されていれば）戻さない
+        os.utime(self.md, (edit.mtime, edit.mtime))
+        with self.assertRaises(TaskWriteError):
+            taskwrite.undo_edit(self.md, self.root, edit)
+        self.md.write_bytes(edit.after)
+        os.utime(self.md, (edit.mtime + 5, edit.mtime + 5))
+        with self.assertRaises(TaskWriteError):
+            taskwrite.undo_edit(self.md, self.root, edit)
+        with self.assertRaises(TaskWriteError):  # 置き場所の外
+            taskwrite.undo_edit(self.base / "task.md", self.root, edit)
+
     def test_rejects_empty_long_and_multiline_text(self):
         for text, message in (("  ", "サブタスクの文を入れてください"), ("a\nb", "サブタスクに改行や制御文字は使えません"),
                               ("a\tb", "サブタスクに改行や制御文字は使えません"),

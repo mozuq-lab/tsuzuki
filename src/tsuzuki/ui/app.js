@@ -27,6 +27,8 @@ const SEARCH_DELAY_MS = 250;
 const FIND_LIMIT = 1000; // 右のカラムの中を探す欄で、印を付ける一致の数の上限（重さを抑える）
 const POLL_MS = 5000;
 const TOAST_MS = 4000;
+const UNDO_MS = 10000; // 「元に戻す」のある知らせを出しておく時間
+const STAGE_PICK_MS = 15000; // 段階の選択欄を開いてから、ボードの取り直しを見送る時間（選ぶか離れれば、すぐ終わる）
 // タスクに書く操作は、台帳の更新の間はその終わりを待つ（初めての更新で1分ほど）。答えがこれより遅ければ知らせる
 const WRITE_WAIT_MS = 1500;
 const WRITE_WAIT_TEXT = "更新の終わりを待っています…";
@@ -312,6 +314,8 @@ let searchTimer = 0;
 let toastTimer = 0;
 let lastUpdate; // /api/status の last_update_at（変わったら一覧を取り直す）
 let lastLiveSig; // /api/status の live_sig（動いている会話の状態が変わったら、一覧の印を取り直す）
+let undoKey = ""; // 出ている知らせの「元に戻す」の鍵（⌘Z でも使う。知らせが消えれば空）
+let stagePickUntil = 0; // 段階の選択欄を開いている間（この時刻まで）は、ボードを取り直さない
 let refreshHeld = false; // 入力やドラッグの途中で見送った取り直しがある（次の確かめで取り直す）
 let lastStatus = null;
 let marks = []; // 会話の止まる所：一致したターンの <mark>（印のないターンは、そのターンの最初の要素）
@@ -639,6 +643,7 @@ function load(name, url, force, merge) {
       if (force && name === "left" && pane.node.querySelector("form:not([hidden])")) return true;
       const prepOpen = name === "detail" && force && pane.node.querySelector("details.prep[open]") !== null;
       const board = name === "list" && force ? boardState() : null; // ボードの開いている入力欄と「済み」
+      const subForms = force ? keepSubForms(pane.node) : null; // サブタスクの札の下に開いた欄
       const folds = name === "detail" && force ? foldStates() : null; // Markdown の折りたたみの開け閉め
       // 会話の中を探した結果の入れ替えなら、打っている途中の欄を戻す（戻る・進むなどでは戻さない）
       const typing = name === "detail" && url === convSearchUrl ? conversationBoxState() : null;
@@ -653,6 +658,7 @@ function load(name, url, force, merge) {
       const prep = prepOpen ? pane.node.querySelector("details.prep") : null;
       if (prep) prep.open = true; // 開いていた「Claude で使う準備」は、取り直しの入れ替えでも開いたままにする
       if (board) restoreBoard(board);
+      if (subForms) restoreSubForms(subForms, pane.node);
       // タスクのカードの開いていたフォルダーを開き直す（見ていた所へ戻す afterSwap の前に、高さをそろえる）
       if (name === "detail") restoreOpen();
       if (folds) restoreFolds(folds);
@@ -1229,6 +1235,11 @@ const ACTIONS = {
   "current-task-open": (button) => openCurrentTask(button.dataset.task),
   "subtask-state": (button) => writeSubtask(button, button.dataset.state),
   "subtask-add": (button) => openSubtaskForm(button),
+  "subtask-more": (button) => toggleSubtaskMenu(button),
+  "subtask-drop": (button) => changeSubtask(button, { op: "state", state: "dropped" }),
+  "subtask-remove": (button) => changeSubtask(button, { op: "remove" }),
+  "subtask-conversation": (button) => openSubtaskConversation(button),
+  "subtask-conversation-start": (button) => startSubtaskConversation(button),
   "bundle-more": (button) => toggleMore(button),
   "new-task": () => openNewTask(),
   // セッションのカードと検索・資料の行から
@@ -1420,7 +1431,17 @@ function onChange(event) {
   const target = event.target;
   if (!(target instanceof HTMLSelectElement)) return;
   if (target.classList.contains("md-version")) showVersionDiff(target);
-  else if (target.classList.contains("stage-pick")) pickStage(target);
+  else if (target.classList.contains("stage-pick")) {
+    stagePickUntil = 0;
+    pickStage(target);
+  }
+}
+
+// 段階の選択欄を開いている間は、ボードを取り直さない（入れ替えると、開いた選択肢が閉じる）。開いているかは分からない
+// ので、押してからしばらくの間とし、選ぶか欄を離れれば終わる
+function holdForStagePick(event) {
+  const pick = event.target instanceof Element && event.target.closest(".stage-pick");
+  stagePickUntil = pick && event.type !== "focusout" ? Date.now() + STAGE_PICK_MS : 0;
 }
 
 async function showVersionDiff(select) {
@@ -1873,13 +1894,14 @@ async function resumeSession(sessionId, how, confirmed) {
   toast(answer.message);
 }
 
-async function copyText(text) {
+// message と undo は、コピーと一緒にサーバーで書いたとき（サブタスクから始める会話）の答えの文と「元に戻す」の鍵
+async function copyText(text, message, undo) {
   if (!text) return;
   try {
     await navigator.clipboard.writeText(text);
-    toast("コピーしました");
+    toast(message || "コピーしました", { undo: undo });
   } catch (error) {
-    toast("コピーできませんでした。選択して ⌘C でコピーしてください", { copy: text });
+    toast("コピーできませんでした。選択して ⌘C でコピーしてください", { copy: text, undo: undo });
   }
 }
 
@@ -2085,7 +2107,7 @@ function cancelForm(button) {
   const form = button.closest("form");
   if (!form) return;
   if (form.id === "task-settings") load("detail", detailUrl(state), true);
-  else if (form.classList.contains("doc-conv-form")) form.remove(); // 画面が作った欄は、閉じたら消す
+  else if (form.matches(".doc-conv-form, .sub-edit")) form.remove(); // 画面が作った欄は、閉じたら消す
   else form.hidden = true;
 }
 
@@ -2121,18 +2143,29 @@ async function postWrite(path, body) {
 }
 
 // タスクに書く操作を送り、答えの文（書けなかった理由も）を知らせに出して、一覧・左の数・カードを取り直す。
-// サーバーは書けなかったときもタスクを読み直すので、取り直したカードは今の task.md の時刻で送れる
+// サーバーは書けなかったときもタスクを読み直すので、取り直したカードは今の task.md の時刻で送れる。元に戻せる書き込み
+// なら、知らせに「元に戻す」を出す。答えを返す（送らなかったときと、つながらなかったときは null）
 async function sendTask(path, body) {
-  if (busyWriting()) return;
+  if (busyWriting()) return null;
   writing = true;
   try {
     const answer = await postWrite(path, body);
-    if (!answer) return;
-    toast(answer.message);
+    if (!answer) return null;
+    toast(answer.message, { undo: answer.undo });
     await reloadTasks();
+    return answer;
   } finally {
     writing = false;
   }
+}
+
+// 知らせの「元に戻す」と ⌘Z：直前の段階・待ち・サブタスクの書き込みを、書く前の task.md に戻す（その後に task.md が
+// 変わっていれば、サーバーは戻さずに知らせる）
+function undoLast() {
+  const key = undoKey;
+  if (!key || writing) return;
+  hideToast();
+  sendTask("/api/task-undo", { undo: key });
 }
 
 // タスクに書いたあと：一覧・左の数・右を取り直す（中身が同じなら入れ替えない）。チェックした資料はそのまま
@@ -2179,6 +2212,135 @@ function writeSubtask(button, next) {
   if (sub && next) writeTask("/api/task-subtask", button, subtaskFields(sub, next));
 }
 
+// 札の「⋯」：札の下に、文を直す欄と、会話を始める・やめにする・消すのボタンを出す（もう一度押すか「閉じる」で消す）。
+// 欄は札の中に入れない（札はドラッグできるので、中の文字をマウスで選べなくなる）
+function toggleSubtaskMenu(button) {
+  const sub = button.closest(".sub[data-sub]");
+  const box = sub && taskBox(sub);
+  if (!box) return;
+  const open = subForm(sub);
+  if (open) {
+    open.remove();
+    return;
+  }
+  const text = sub.dataset.text || "";
+  const form = element("form", "sub-edit");
+  form.autocomplete = "off";
+  const input = document.createElement("input");
+  input.name = "text";
+  input.required = true;
+  input.maxLength = Math.max(SUBTASK_MAX, text.length);
+  input.value = text;
+  input.setAttribute("aria-label", "サブタスクの文");
+  const save = element("button", "btn pri", "直す");
+  save.type = "submit";
+  const buttons = element("div", "btns");
+  buttons.append(save);
+  if (box.dataset.hows && !sub.matches(".done, .dropped")) {
+    buttons.append(actionButton("会話を始める", "subtask-conversation"));
+  }
+  if (!sub.classList.contains("dropped")) buttons.append(actionButton("やめにする", "subtask-drop"));
+  buttons.append(actionButton("消す", "subtask-remove"), actionButton("閉じる", "form-cancel"));
+  form.append(input, buttons);
+  sub.after(form);
+  input.focus();
+}
+
+function actionButton(label, action) {
+  const button = element("button", "btn", label);
+  button.type = "button";
+  button.dataset.action = action;
+  return button;
+}
+
+// 札の下に開いている欄（文を直す欄か、会話を始める欄）。なければ null
+function subForm(sub) {
+  const next = sub.nextElementSibling;
+  return next && next.matches(".sub-edit, .doc-conv-form") ? next : null;
+}
+
+// 欄（とその中のボタン）の、すぐ上の札
+function formSub(node) {
+  const form = node.closest(".sub-edit, .doc-conv-form");
+  const sub = form && form.previousElementSibling;
+  return sub && sub.matches(".sub[data-sub]") ? sub : null;
+}
+
+// 欄の「やめにする」「消す」と、文の書き換え。書けたら欄を消す（書けなければ、取り直した札の下に打った文ごと残る）
+async function changeSubtask(node, change) {
+  const sub = formSub(node);
+  const box = sub && taskBox(sub);
+  if (!box) return;
+  const form = subForm(sub);
+  const answer = await sendTask("/api/task-subtask", Object.assign({ task: box.dataset.task,
+    mtime: Number(box.dataset.mtime), size: Number(box.dataset.size), index: Number(sub.dataset.sub),
+    text: sub.dataset.text || "" }, change));
+  if (answer && answer.ok) form.remove();
+}
+
+function saveSubtaskText(form) {
+  const sub = formSub(form);
+  const text = form.elements.text.value.trim();
+  if (sub && text === sub.dataset.text) form.remove(); // 変えていなければ、閉じるだけ
+  else changeSubtask(form, { op: "edit", to: text });
+}
+
+// 取り直しの入れ替えの前に、札の下に開いた欄を外しておき、後で同じ札（番号と文が同じもの）の下に戻す
+function keepSubForms(node) {
+  const active = document.activeElement;
+  return Array.from(node.querySelectorAll(".sub-edit, .sub + .doc-conv-form"), (form) => {
+    const sub = formSub(form);
+    const box = sub && taskBox(sub);
+    return { form: form, task: box ? box.dataset.task : "", index: sub ? sub.dataset.sub : "",
+      text: sub ? sub.dataset.text : "", active: form.contains(active) ? active : null };
+  });
+}
+
+function restoreSubForms(forms, node) {
+  for (const kept of forms) {
+    const sub = Array.from(node.querySelectorAll(".sub[data-sub]")).find((card) => card.dataset.sub === kept.index
+      && card.dataset.text === kept.text && taskBox(card).dataset.task === kept.task);
+    if (!sub) continue;
+    sub.after(kept.form);
+    if (kept.active) kept.active.focus({ preventScroll: true });
+  }
+}
+
+// 欄の「会話を始める」：依頼・モデル・開き方の欄（資料の会話と同じ）に替える。依頼の雛形はカードか行が持ち、
+// {subtask} をこの札の文に替える（空白の並びは1つにする）
+function openSubtaskConversation(button) {
+  const sub = formSub(button);
+  const box = sub && taskBox(sub);
+  if (!box) return;
+  const text = (sub.dataset.text || "").replace(/\s+/g, " ");
+  const form = conversationForm((box.dataset.subPrompt || "").split("{subtask}").join(text), box.dataset.hows,
+    "subtask-conversation-start");
+  subForm(sub).replaceWith(form);
+  form.elements.prompt.focus();
+}
+
+// 依頼を渡して新しい会話を始める。始められたら、サーバーが未着手のサブタスクを進行中にする
+async function startSubtaskConversation(button) {
+  const sub = formSub(button);
+  const box = sub && taskBox(sub);
+  if (!box || busyWriting()) return;
+  const form = subForm(sub);
+  const body = { task: box.dataset.task, mtime: Number(box.dataset.mtime), size: Number(box.dataset.size),
+    index: Number(sub.dataset.sub), text: sub.dataset.text || "", how: button.dataset.how,
+    prompt: promptText(form), model: form.elements.model.value };
+  writing = true;
+  try {
+    const answer = await postWrite("/api/task-subtask-conversation", body);
+    if (!answer) return;
+    if (answer.ok) form.remove();
+    if (answer.ok && answer.command) await copyText(answer.command, answer.message, answer.undo);
+    else toast(answer.message, { undo: answer.undo });
+    await reloadTasks();
+  } finally {
+    writing = false;
+  }
+}
+
 // 「＋ 足す」：サブタスクの入力欄を出して、入力に移る
 function openSubtaskForm(button) {
   const box = taskBox(button);
@@ -2206,7 +2368,7 @@ async function addSubtask(form) {
     writing = false;
   }
   if (!answer) return;
-  toast(answer.message);
+  toast(answer.message, { undo: answer.undo });
   if (answer.ok) input.value = ""; // ボードの取り直しは、打った文を保つ
   await reloadTasks();
   const shown = box.classList.contains("brow") ? boardRow(task) : ui.detail.querySelector(".task-card");
@@ -2268,10 +2430,12 @@ function keepBoardOrder(order) {
   for (const row of sorted) rows[0].parentNode.insertBefore(row, end);
 }
 
-// 一覧を入れ替えると困る途中か：ボードの入力欄に打っている（日本語の変換中の文も消さない）か、札を動かしている
+// 一覧を入れ替えると困る途中か：ボードの入力欄に打っている（日本語の変換中の文も消さない）か、札を動かしているか、
+// 段階の選択欄を開いている
 function boardBusy() {
   const active = document.activeElement;
-  return Boolean(dragging) || Boolean(active && active.matches(".brow .subtask-form input") && active.value);
+  return Boolean(dragging) || Date.now() < stagePickUntil || Boolean(active
+    && (active.matches(".brow .subtask-form input") ? active.value : active.closest(".brow :is(.sub-edit, .doc-conv-form)")));
 }
 
 // 一覧とボードを切り替える。ボードはカードを出さずに開く
@@ -2502,6 +2666,7 @@ const DOC_HOW_LABELS = { "vscode": "VS Code", "vscode-terminal": "VS Code のタ
   "copy": "コマンドをコピー" };
 const DOC_MODELS = [["", "指定しない"], ["sonnet", "sonnet"], ["opus", "opus"], ["haiku", "haiku"]];
 const DOC_PROMPT_MAX = 2000;
+const SUBTASK_MAX = 300; // サブタスクの文の上限（subtasks.MAX_TEXT）
 
 function toggleDocConversation(button) {
   const card = button.closest(".task-card");
@@ -2512,9 +2677,16 @@ function toggleDocConversation(button) {
     next.remove();
     return;
   }
+  const form = conversationForm(button.dataset.prompt, card.dataset.hows, "doc-conversation-start");
+  form.dataset.path = button.dataset.path;
+  row.after(form);
+  form.elements.prompt.focus();
+}
+
+// 依頼を書き換えて新しい会話を始める欄（資料とサブタスク）。hows は開き方の「,」区切り、action は開き方のボタンの操作
+function conversationForm(prompt, hows, action) {
   const form = document.createElement("form");
   form.className = "doc-conv-form";
-  form.dataset.path = button.dataset.path;
   const label = (text, field) => {
     const box = document.createElement("label");
     const span = document.createElement("span");
@@ -2522,21 +2694,21 @@ function toggleDocConversation(button) {
     box.append(span, field);
     return box;
   };
-  const input = document.createElement("input");
+  const input = document.createElement("textarea"); // 依頼はパスを含んで長いので、折り返して全部を見せる
   input.name = "prompt";
-  input.type = "text";
+  input.rows = 4;
   input.maxLength = DOC_PROMPT_MAX;
-  input.value = button.dataset.prompt || ""; // 初めの依頼はサーバーが作る（@ の形も）
+  input.value = prompt || ""; // 初めの依頼はサーバーが作る（@ の形も）
   const select = document.createElement("select");
   select.name = "model";
   for (const [value, text] of DOC_MODELS) select.add(new Option(text, value));
   const buttons = document.createElement("div");
   buttons.className = "btns";
-  for (const how of (card.dataset.hows || "").split(",").filter((h) => h in DOC_HOW_LABELS)) {
+  for (const how of (hows || "").split(",").filter((h) => h in DOC_HOW_LABELS)) {
     const go = document.createElement("button");
     go.type = "button";
     go.className = "btn";
-    go.dataset.action = "doc-conversation-start";
+    go.dataset.action = action;
     go.dataset.how = how;
     go.textContent = DOC_HOW_LABELS[how];
     buttons.append(go);
@@ -2551,8 +2723,12 @@ function toggleDocConversation(button) {
   note.className = "tiny";
   note.textContent = "VS Code のパネルでは、モデルを選べません";
   form.append(label("依頼", input), label("モデル", select), buttons, note);
-  row.after(form);
-  input.focus();
+  return form;
+}
+
+// 依頼の欄の文。欄で改行しても、1行にして送る（依頼に改行は使えない）
+function promptText(form) {
+  return form.elements.prompt.value.trim().replace(/\s*\n\s*/g, " ");
 }
 
 async function startDocConversation(button) {
@@ -2560,7 +2736,7 @@ async function startDocConversation(button) {
   const form = button.closest(".doc-conv-form");
   if (!card || !form || busyWriting()) return;
   const how = button.dataset.how;
-  const body = { task: card.dataset.task, path: form.dataset.path, how: how, prompt: form.elements.prompt.value,
+  const body = { task: card.dataset.task, path: form.dataset.path, how: how, prompt: promptText(form),
     model: form.elements.model.value };
   writing = true;
   let answer;
@@ -2641,6 +2817,9 @@ function onSubmit(event) {
   } else if (form.classList.contains("subtask-form")) {
     event.preventDefault();
     addSubtask(form);
+  } else if (form.classList.contains("sub-edit")) {
+    event.preventDefault();
+    saveSubtaskText(form);
   } else if (form.classList.contains("doc-conv-form")) {
     event.preventDefault(); // Enter で送らない（開き方はボタンで選ぶ）
   }
@@ -2730,6 +2909,8 @@ function toast(message, options) {
     ui.toast.append(field);
   }
   if (opts.reload) ui.toast.append(makeButton("読み込み直す", "", () => location.reload()));
+  undoKey = opts.undo || "";
+  if (undoKey) ui.toast.append(makeButton("元に戻す", "", undoLast));
   const sticky = Boolean(opts.copy || opts.reload);
   if (sticky) ui.toast.append(makeButton("閉じる", "", hideToast));
   ui.toast.hidden = false;
@@ -2739,12 +2920,13 @@ function toast(message, options) {
   }
   // 答えを待っている知らせ（wait）は時間で消さない（答えが来たら postWrite が消すか、答えの知らせに替わる）
   toastWaits = Boolean(opts.wait);
-  if (!sticky && !opts.wait) toastTimer = setTimeout(hideToast, TOAST_MS);
+  if (!sticky && !opts.wait) toastTimer = setTimeout(hideToast, undoKey ? UNDO_MS : TOAST_MS);
 }
 
 function hideToast() {
   clearTimeout(toastTimer);
   toastWaits = false;
+  undoKey = "";
   ui.toast.hidden = true;
   ui.toast.textContent = "";
 }
@@ -3239,6 +3421,12 @@ function onKey(event) {
     }
     return;
   }
+  const subEdit = event.key === "Escape" && active && active.closest(".sub-edit, .sub + .doc-conv-form");
+  if (subEdit) {
+    event.preventDefault();
+    subEdit.remove(); // サブタスクの札の下に開いた欄だけを閉じる（重ねたカードは閉じない）
+    return;
+  }
   const slash = event.key === "/" && !event.metaKey && !event.ctrlKey && !event.altKey;
   if (active && (active.matches("input, select, textarea") || active.isContentEditable)) {
     // ほかの入力欄（表示の設定など）では / と Esc だけを受ける。文字を打つ欄では / も打たせる
@@ -3251,7 +3439,10 @@ function onKey(event) {
     return;
   }
   const plain = !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey;
-  if (slash) {
+  if (event.key === "z" && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && undoKey) {
+    event.preventDefault(); // 知らせに「元に戻す」が出ている間だけ
+    undoLast();
+  } else if (slash) {
     event.preventDefault();
     focusSearch();
   } else if (event.key === "Escape" && document.body.classList.contains("show-panel")) {
@@ -3359,6 +3550,7 @@ const narrowWindow = window.matchMedia("(max-width: 1199.98px)");
 
 document.addEventListener("click", onClick);
 document.addEventListener("change", onChange);
+for (const type of ["pointerdown", "keydown", "focusout"]) document.addEventListener(type, holdForStagePick);
 document.addEventListener("auxclick", onAuxClick);
 ui.tabs.addEventListener("click", onTabClick);
 ui.tabs.addEventListener("pointerdown", onTabPointerDown);

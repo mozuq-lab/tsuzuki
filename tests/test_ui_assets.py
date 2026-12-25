@@ -18,6 +18,7 @@ from tsuzuki.config import load_config, resolve_tasks_root
 from tsuzuki.indexer import update
 from tsuzuki.search import SearchQuery, search
 from tsuzuki.store import LEDGER_FILENAME, open_ledger
+from tsuzuki.subtasks import MAX_TEXT
 from tests.fixtures import allow_system_tmp
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -29,7 +30,8 @@ ACTIONS = {"resume", "copy", "conversation", "card", "hit", "children", "forks",
            "tasks-root-edit", "tasks-readme", "task-prep", "open-task", "dir-toggle", "bundle-more", "task-pin",
            "open-task-file", "find",
            # タスクの一覧とボードの切り替え・今のタスク・サブタスク（上の帯の今のタスクのボタンも）
-           "task-board", "panel-close", "task-current", "current-task-open", "subtask-state", "subtask-add"}
+           "task-board", "panel-close", "task-current", "current-task-open", "subtask-state", "subtask-add",
+           "subtask-more", "subtask-drop", "subtask-remove", "subtask-conversation", "subtask-conversation-start"}
 # URL の # に残す状態の鍵（qdays・role・order は検索の期間・発言者・並び順。task と status はタスクの選択と状況）
 HASH_KEYS = ["v", "p", "s", "q", "i", "t", "c", "d", "k", "days", "h", "fk", "qdays", "role", "order", "task",
              "status", "cq", "f", "b"]
@@ -569,8 +571,8 @@ class TaskViewAssetsTest(unittest.TestCase):
                       'action: "remove" })', unlink)
         # 書けなかったとき（ok が false）も文をそのまま知らせ、サーバーが読み直したタスクを取り直す
         send = _function(js, "sendTask")
-        for part in ("if (busyWriting()) return;", "const answer = await postWrite(path, body);",
-                     "toast(answer.message);", "await reloadTasks();"):
+        for part in ("if (busyWriting()) return null;", "const answer = await postWrite(path, body);",
+                     "toast(answer.message, { undo: answer.undo });", "await reloadTasks();", "return answer;"):
             self.assertIn(part, send)
         reload = _function(js, "reloadTasks")
         for part in ('load("list", listUrl(st), true)', 'load("left", leftUrl(st), true)', 'load("detail", url, true)'):
@@ -611,9 +613,10 @@ class TaskViewAssetsTest(unittest.TestCase):
         self.assertIn("if (!writing) return false;", busy)
         self.assertIn("toast(WRITE_BUSY_TEXT", busy)
         # 待っている知らせは、答えが来るまで消さない
-        self.assertIn("if (!sticky && !opts.wait) toastTimer = setTimeout(hideToast, TOAST_MS);", _function(js, "toast"))
+        self.assertIn("if (!sticky && !opts.wait) toastTimer = setTimeout(hideToast, undoKey ? UNDO_MS : TOAST_MS);",
+                      _function(js, "toast"))
         # タスクに書く操作（段階・待ち・外す・足す・新しいタスク・新しい会話）はすべて、この2つを通す
-        for name in ("sendTask", "linkToTask", "createTask", "startConversation"):
+        for name in ("sendTask", "linkToTask", "createTask", "startConversation", "startSubtaskConversation"):
             with self.subTest(name=name):
                 body = _function(js, name)
                 self.assertIn("busyWriting()", body)
@@ -729,11 +732,42 @@ class TaskViewAssetsTest(unittest.TestCase):
         for event in ("dragstart", "dragover", "dragleave", "drop", "dragend"):
             self.assertIn('document.addEventListener("%s", ' % event, js)
         # ボードの段階の選択欄。書けなければ、選択を今の段階へ戻す
-        self.assertIn('classList.contains("stage-pick")) pickStage(target)', _function(js, "onChange"))
+        self.assertIn("pickStage(target);", _function(js, "onChange"))
         pick = _function(js, "pickStage")
         self.assertIn('await sendTask("/api/task-stage", { task: row.dataset.task, stage: select.value, '
                       "mtime: Number(select.dataset.mtime)", pick)
         self.assertIn("if (select.isConnected) select.value = select.dataset.stage;", pick)
+
+    def test_script_opens_the_subtask_menu(self):
+        js = _asset("app.js")
+        menu = _function(js, "toggleSubtaskMenu")
+        for part in ('actionButton("会話を始める", "subtask-conversation")', 'actionButton("やめにする", "subtask-drop")',
+                     'actionButton("消す", "subtask-remove")', "Math.max(SUBTASK_MAX, text.length)", "sub.after(form);"):
+            self.assertIn(part, menu)
+        self.assertIn("const SUBTASK_MAX = %d;" % MAX_TEXT, js)
+        self.assertIn("sendTask(\"/api/task-subtask\"", _function(js, "changeSubtask"))
+        self.assertIn("if (answer && answer.ok) form.remove();", _function(js, "changeSubtask"))  # 書けなければ残す
+        self.assertIn('changeSubtask(form, { op: "edit", to: text })', _function(js, "saveSubtaskText"))
+        start = _function(js, "startSubtaskConversation")
+        self.assertIn('postWrite("/api/task-subtask-conversation", body)', start)
+        self.assertIn("copyText(answer.command, answer.message, answer.undo)", start)
+        # 依頼は折り返して全部を見せ、改行は1つの空白にして送る
+        self.assertIn('document.createElement("textarea")', _function(js, "conversationForm"))
+        self.assertIn('.replace(/\\s*\\n\\s*/g, " ")', _function(js, "promptText"))
+        # Esc は開いた欄だけを閉じる（重ねたカードより先）
+        key = _function(js, "onKey")
+        self.assertLess(key.index("subEdit.remove();"), key.index("closePanel()"))
+
+    def test_script_offers_undo_while_the_notice_is_shown(self):
+        js = _asset("app.js")
+        self.assertIn('makeButton("元に戻す", "", undoLast)', _function(js, "toast"))
+        self.assertIn('undoKey = "";', _function(js, "hideToast"))
+        self.assertIn('sendTask("/api/task-undo", { undo: key });', _function(js, "undoLast"))
+        key = _function(js, "onKey")
+        undo = key.index('event.key === "z"')
+        # 文字を打つ欄の ⌘Z は、その欄の取り消しのまま
+        self.assertLess(key.index('active.matches("input, select, textarea")'), undo)
+        self.assertIn("&& undoKey) {", key[undo:undo + 130])
 
     def test_board_uses_the_whole_width_and_lays_the_card_over_it(self):
         js, css, html = _asset("app.js"), _asset("app.css"), _asset("index.html")
@@ -768,7 +802,19 @@ class TaskViewAssetsTest(unittest.TestCase):
         # 打っている途中（日本語の変換中も）とドラッグの途中は取り直しを見送り、次の確かめで取り直す
         refresh = _function(js, "refresh")
         self.assertLess(refresh.index("refreshHeld = boardBusy();"), refresh.index('load("list"'))
-        self.assertIn('active.matches(".brow .subtask-form input") && active.value', _function(js, "boardBusy"))
+        busy = _function(js, "boardBusy")
+        self.assertIn('active.matches(".brow .subtask-form input") ? active.value', busy)
+        self.assertIn('active.closest(".brow :is(.sub-edit, .doc-conv-form)")', busy)  # 札の下に開いた欄
+        # 段階の選択欄を開いている間も見送る（入れ替えると選択肢が閉じる）。選ぶか離れれば終わり、忘れても15秒で終わる
+        self.assertIn("Date.now() < stagePickUntil", busy)
+        self.assertIn('event.type !== "focusout" ? Date.now() + STAGE_PICK_MS : 0', _function(js, "holdForStagePick"))
+        self.assertIn('for (const type of ["pointerdown", "keydown", "focusout"]) '
+                      "document.addEventListener(type, holdForStagePick);", js)
+        # 札の下に開いた欄は、取り直しの後も同じ札（番号と文が同じもの）の下に戻す
+        self.assertLess(load.index("keepSubForms(pane.node)"), load.index("pane.node.innerHTML = text"))
+        self.assertLess(load.index("restoreBoard(board)"), load.index("restoreSubForms(subForms, pane.node)"))
+        self.assertLess(load.index("restoreSubForms(subForms, pane.node)"), load.index("box.scrollTop = keep"))
+        self.assertIn("card.dataset.sub === kept.index\n      && card.dataset.text === kept.text", _function(js, "restoreSubForms"))
 
     @unittest.skipIf(shutil.which("node") is None, "node がありません")
     def test_board_rows_stay_in_place_when_reloaded(self):

@@ -58,9 +58,10 @@ from tsuzuki.taskpins import add_pin, remove_pin, task_pins
 from tsuzuki.taskrename import current_path, rewrite_doc_links
 from tsuzuki.taskstart import start_dir
 from tsuzuki.tasks import SHARED_DIR, TASK_MD, is_task_dir_name, parse_task_md, stage_label, task_title, within
-from tsuzuki.taskwrite import (CHANGED, TaskWriteError, add_subtask, copy_into_task, create_task, place_tasks_readme,
-                                rename_task, renamed_folder_name, set_fields, set_subtask_state, set_waiting, short_name_of,
-                                trash_task, trash_task_file, update_settings)
+from tsuzuki.taskwrite import (CHANGED, Edit, TaskWriteError, add_subtask, copy_into_task, create_task, place_tasks_readme,
+                                remove_subtask, rename_task, renamed_folder_name, set_fields, set_subtask_state,
+                                set_subtask_text, set_waiting, short_name_of, trash_task, trash_task_file, undo_edit,
+                                update_settings)
 from tsuzuki.workspace import WorkspaceError, ensure_self_first
 
 TOKEN_FILE = "token"
@@ -144,6 +145,13 @@ TASK_MADE = "タスクを作りました"
 STAGE_SET = "段階を「%s」にしました"
 SUBTASK_SET = "サブタスクを「%s」にしました"
 SUBTASK_ADDED = "サブタスクを足しました"
+SUBTASK_EDITED = "サブタスクの文を直しました"
+SUBTASK_REMOVED = "サブタスクを消しました"
+SUBTASK_BEGUN = "。サブタスクを「進行中」にしました"  # 会話を始めた文の後ろに続ける
+SUBTASK_NOT_BEGUN = "。ただし、サブタスクは「進行中」にできませんでした（%s）"
+UNDONE = "元に戻しました"
+NOTHING_TO_UNDO = "元に戻せる操作が、もうありません"
+UNDO_KEEP = 20  # 元に戻すために覚えておく書き込みの数（起動している間だけ）
 CURRENT_SET = {True: "今のタスクにしました", False: "今のタスクから外しました"}
 WAITING_SET = {True: "待ちにしました", False: "待ちを解きました"}
 SETTINGS_SET = "設定を変えました"
@@ -169,7 +177,7 @@ TICKET_URL_RESET = "チケットのリンク先を、リポジトリの Issue �
 LINK_SET = {"add": "タスクに足しました", "remove": "タスクから外しました"}
 PIN_SET = {True: "印を付けました", False: "印を外しました"}
 NOT_TASK_DOC = "このタスクの資料・作業用のファイルではありません"
-DOC_PROMPT_CHARS = 2000  # 資料から始める会話の依頼の長さの上限
+DOC_PROMPT_CHARS = 2000  # 資料とサブタスクから始める会話の依頼の長さの上限
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")  # 依頼に入れない文字（改行を含む。taskwrite と同じ）
 EMPTY_PROMPT = "依頼が空です"
 LONG_PROMPT = "依頼は %d 字までにしてください" % DOC_PROMPT_CHARS
@@ -222,6 +230,8 @@ class App:
         self._cache = OrderedDict()  # type: OrderedDict[Tuple[Any, ...], Tuple[float, SearchResult]]
         self._cache_lock = threading.Lock()
         self._generation = 0  # 更新が終わるたびに増やす（更新の前に始めた検索の結果は覚えない）
+        # 画面から task.md に書いた直前の中身（鍵 → (タスク, 書き込み)。「元に戻す」に使う。古い物から捨てる）
+        self._edits = OrderedDict()  # type: OrderedDict[str, Tuple[str, Edit]]
         self.wall = time.time  # 会話の状態の時刻（返事待ちの期限）に使う
 
     @contextmanager
@@ -242,6 +252,20 @@ class App:
         with self.connect() as conn:
             talked = present.talked_ids(conn, list(live))
         return present.annotate(live, now=self.wall(), talked=talked)
+
+    def keep_edit(self, task: str, edit: Edit) -> str:
+        """書き込みを覚え、「元に戻す」で送り返す鍵を返す。"""
+        key = secrets.token_urlsafe(12)
+        with self.lock:
+            self._edits[key] = (task, edit)
+            while len(self._edits) > UNDO_KEEP:
+                self._edits.popitem(last=False)
+        return key
+
+    def take_edit(self, key: str) -> Optional[Tuple[str, Edit]]:
+        """覚えた書き込みを取り出す（1回だけ使える）。もうなければ None。"""
+        with self.lock:
+            return self._edits.pop(key, None)
 
     def vscode_terminal(self) -> VSCodeTerminal:
         """VS Code の統合ターミナルへの依頼の書き先（<台帳>/vscode-requests）。"""
@@ -843,7 +867,10 @@ def _frag_tasks(app: App, conn: sqlite3.Connection, _: None, p: _Params) -> str:
 
 def _frag_task_board(app: App, conn: sqlite3.Connection, _: None, p: _Params) -> str:
     """タスクのボード。並べるタスクは一覧（_frag_tasks）と同じ。"""
-    return ui_board.frag_task_board(_task_rows(app, conn, p), status=_task_status(p))
+    cfg = app.cfg
+    return ui_board.frag_task_board(
+        _task_rows(app, conn, p), status=_task_status(p), subtask_prompt=cfg.subtask_conversation_prompt,
+        hows=ui_tasks.conversation_hows(cfg.resume_default, app.vscode_terminal().installed()))
 
 
 def _task_rows(app: App, conn: sqlite3.Connection, p: _Params) -> List[taskviews.TaskRow]:
@@ -868,7 +895,8 @@ def _frag_task(app: App, conn: sqlite3.Connection, name: str, p: _Params) -> str
         raise _HttpError(404, NOT_FOUND)
     return ui_tasks.frag_task_card(detail, resume_default=cfg.resume_default, home=app.home,
                                    vscode_terminal=app.vscode_terminal().installed(),
-                                   prep=_card_prep(app, conn, name), doc_prompt=cfg.doc_conversation_prompt)
+                                   prep=_card_prep(app, conn, name), doc_prompt=cfg.doc_conversation_prompt,
+                                   subtask_prompt=cfg.subtask_conversation_prompt)
 
 
 def _frag_task_file(app: App, conn: sqlite3.Connection, name: str, p: _Params) -> str:
@@ -1138,22 +1166,39 @@ def _api_task_stage(app: App, data: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _api_task_subtask(app: App, data: Dict[str, Any]) -> Dict[str, Any]:
-    """サブタスクの行を書く。op が state なら index 番目の行の箱を state にし（text はカードに出した文。行の文が
-    違えば書かない）、add なら text の1行を節の末尾に足す。どちらも段階と同じく、カードの task.md の時刻と大きさを送る。"""
+    """サブタスクの行を書く。op が add なら text の1行を節の末尾に足す。ほかは index 番目の行（text はカードに出した文。
+    行の文が違えば書かない）に、state なら箱を state にし、edit なら文を to にし、remove なら行を消す。どれも段階と
+    同じく、カードの task.md の時刻と大きさを送る。"""
     task, op = _task_text(data, "task"), _task_text(data, "op")
     text = _task_text(data, "text")
     mtime, size = _task_stamp(data)
     if op == "add":
         return _write_task_md(app, task, lambda md, root: add_subtask(
             md, root, text=text, expect_mtime=mtime, expect_size=size, claude_dir=app.claude_dir), SUBTASK_ADDED)
-    if op != "state":
+    if op not in ("state", "edit", "remove"):
         raise _HttpError(400, BAD_REQUEST % "op")
-    index, state = _id_field(data, "index"), _task_text(data, "state")
+    where = dict(index=_id_field(data, "index"), expect_text=text, expect_mtime=mtime, expect_size=size,
+                 claude_dir=app.claude_dir)  # type: Dict[str, Any]
+    if op == "edit":
+        to = _task_text(data, "to")
+        return _write_task_md(app, task, lambda md, root: set_subtask_text(md, root, text=to, **where), SUBTASK_EDITED)
+    if op == "remove":
+        return _write_task_md(app, task, lambda md, root: remove_subtask(md, root, **where), SUBTASK_REMOVED)
+    state = _task_text(data, "state")
     if state not in SUBTASK_STATES:
         raise _HttpError(400, BAD_REQUEST % "state")
-    return _write_task_md(app, task, lambda md, root: set_subtask_state(
-        md, root, index=index, state=state, expect_text=text, expect_mtime=mtime, expect_size=size,
-        claude_dir=app.claude_dir), SUBTASK_SET % SUBTASK_LABELS[state])
+    return _write_task_md(app, task, lambda md, root: set_subtask_state(md, root, state=state, **where),
+                          SUBTASK_SET % SUBTASK_LABELS[state])
+
+
+def _api_task_undo(app: App, data: Dict[str, Any]) -> Dict[str, Any]:
+    """段階・待ち・サブタスクの書き込みを、書く前の中身に戻す。undo は書いたときに返した鍵。その後に task.md が
+    変わっていれば戻さない（taskwrite.undo_edit）。"""
+    kept = app.take_edit(_task_text(data, "undo"))
+    if kept is None:
+        return _task_failed(NOTHING_TO_UNDO)
+    task, edit = kept
+    return _write_task_md(app, task, lambda md, root: undo_edit(md, root, edit, claude_dir=app.claude_dir), UNDONE)
 
 
 def _api_task_current(app: App, data: Dict[str, Any]) -> Dict[str, Any]:
@@ -1615,17 +1660,9 @@ def _api_task_doc_conversation(app: App, data: Dict[str, Any]) -> Dict[str, Any]
     書き換えられるので、長さと文字を確かめる。model は MODELS のどれかか空（指定しない）。copy なら何も起動せず、
     貼り付けるコマンドを command で返す。"""
     task, path, how = _task_text(data, "task"), _task_text(data, "path"), _task_text(data, "how")
-    prompt, model = _task_text(data, "prompt").strip(), _task_text(data, "model", "")
-    if model and model not in MODELS:
-        raise _HttpError(400, BAD_REQUEST % "model")
-    if not prompt:
-        return _task_failed(EMPTY_PROMPT)
-    if len(prompt) > DOC_PROMPT_CHARS:
-        return _task_failed(LONG_PROMPT)
-    if _CONTROL_CHARS.search(prompt):
-        return _task_failed(CONTROL_IN_PROMPT)
-    if prompt.startswith("-"):  # 引用しても、claude は - で始まる引数をオプションと読む
-        return _task_failed(DASH_PROMPT)
+    prompt, model, refused = _prompt_fields(data)
+    if refused:
+        return _task_failed(refused)
     cfg = app.cfg
     with app.connect() as conn:
         folder = _task_folder(conn, task)
@@ -1640,10 +1677,59 @@ def _api_task_doc_conversation(app: App, data: Dict[str, Any]) -> Dict[str, Any]
             return _task_failed(NOT_TASK_DOC)
         out = start_conversation(conn, task, how, cfg=cfg, runner=app.runner, sleep=app.sleep,
                                  terminal=app.vscode_terminal(), workspace=_task_workspace(app, conn, task),
-                                 prompt=prompt, model=model or None)
+                                 prompt=prompt, model=model)
     answer = _outcome(out)
     answer["command"] = out.command
     return answer
+
+
+def _api_task_subtask_conversation(app: App, data: Dict[str, Any]) -> Dict[str, Any]:
+    """サブタスクを進める依頼で、新しい会話を始める。index 番目のサブタスクの文が text（画面に出した文）と違えば
+    始めない。依頼とモデルの決まりは資料から始める会話と同じ。始められたら、未着手のサブタスクを進行中にする（カードの
+    時刻と大きさで確かめる。書けなければ、会話だけ始めてそう知らせる）。copy も、貼って始める物として同じにする。"""
+    task, how, text = _task_text(data, "task"), _task_text(data, "how"), _task_text(data, "text")
+    index = _id_field(data, "index")
+    mtime, size = _task_stamp(data)
+    prompt, model, refused = _prompt_fields(data)
+    if refused:
+        return _task_failed(refused)
+    with app.connect() as conn:
+        folder = _task_folder(conn, task)
+        if folder is None:
+            return _task_failed(UNKNOWN_TASK)
+        subs = taskviews.read_subtasks(os.path.join(folder, TASK_MD))
+        if index >= len(subs) or subs[index].text != text:
+            return _task_failed(CHANGED)
+        out = start_conversation(conn, task, how, cfg=app.cfg, runner=app.runner, sleep=app.sleep,
+                                 terminal=app.vscode_terminal(), workspace=_task_workspace(app, conn, task),
+                                 prompt=prompt, model=model)
+    answer = _outcome(out)
+    answer["command"] = out.command
+    if out.ok and subs[index].state == "todo":
+        begun = _write_task_md(app, task, lambda md, root: set_subtask_state(
+            md, root, index=index, state="doing", expect_text=text, expect_mtime=mtime, expect_size=size,
+            claude_dir=app.claude_dir), "")
+        answer["message"] += SUBTASK_BEGUN if begun["ok"] else SUBTASK_NOT_BEGUN % begun["message"]
+        if "undo" in begun:
+            answer["undo"] = begun["undo"]
+    return answer
+
+
+def _prompt_fields(data: Dict[str, Any]) -> Tuple[str, Optional[str], str]:
+    """画面で書き換えられる依頼（prompt）とモデル（model。空なら指定しない）と、依頼を断るときの文（よければ空）。"""
+    prompt, model = _task_text(data, "prompt").strip(), _task_text(data, "model", "")
+    if model and model not in MODELS:
+        raise _HttpError(400, BAD_REQUEST % "model")
+    refused = ""
+    if not prompt:
+        refused = EMPTY_PROMPT
+    elif len(prompt) > DOC_PROMPT_CHARS:
+        refused = LONG_PROMPT
+    elif _CONTROL_CHARS.search(prompt):
+        refused = CONTROL_IN_PROMPT
+    elif prompt.startswith("-"):  # 引用しても、claude は - で始まる引数をオプションと読む
+        refused = DASH_PROMPT
+    return prompt, model or None, refused
 
 
 def _set_task_fields(app: App, task: str, changes: Dict[str, str], mtime: float, size: int,
@@ -1653,10 +1739,11 @@ def _set_task_fields(app: App, task: str, changes: Dict[str, str], mtime: float,
         md, root, changes, expect_mtime=mtime, expect_size=size, claude_dir=app.claude_dir), done)
 
 
-def _write_task_md(app: App, task: str, write: Callable[[Path, Path], None], done: str) -> Dict[str, Any]:
+def _write_task_md(app: App, task: str, write: Callable[[Path, Path], Optional[Edit]], done: str) -> Dict[str, Any]:
     """台帳の行のフォルダーの task.md に write(task.md, 置き場所) で書く。write はカードを出したときの更新時刻と
     大きさ（mtime・size）と違えば書かない（taskwrite.CHANGED）。書けなかったときもタスクを読み直す（画面が
-    読み直せば、今の時刻で送れる）。"""
+    読み直せば、今の時刻で送れる）。write が書き込み（Edit）を返し、中身が変わっていれば、答えの undo に「元に戻す」の
+    鍵を入れる（設定と、元に戻す操作そのものは返さない）。"""
     with update_lock(app.ledger_dir), app.connect() as conn:
         root = app.tasks_root
         if root is None:
@@ -1665,8 +1752,10 @@ def _write_task_md(app: App, task: str, write: Callable[[Path, Path], None], don
         if folder is None:
             return _task_failed(UNKNOWN_TASK)
         try:  # 書く先は台帳の行のフォルダーの task.md。write が置き場所の直下にあることも確かめる
-            write(Path(folder) / TASK_MD, root)
+            edit = write(Path(folder) / TASK_MD, root)
             answer = _task_done(done)
+            if edit is not None and edit.before != edit.after:
+                answer["undo"] = app.keep_edit(task, edit)
         except TaskWriteError as e:
             answer = _task_failed(str(e))
         except (OSError, ValueError) as e:  # ValueError は UnicodeEncodeError を含む
@@ -1736,7 +1825,8 @@ _ACTIONS = {"/api/resume": _api_resume, "/api/open": _api_open, "/api/open-place
             "/api/open-task": _api_open_task, "/api/open-task-file": _api_open_task_file,
             "/api/reindex": _api_reindex, "/api/task-new": _api_task_new, "/api/task-stage": _api_task_stage,
             "/api/task-waiting": _api_task_waiting, "/api/task-settings": _api_task_settings,
-            "/api/task-subtask": _api_task_subtask, "/api/task-current": _api_task_current,
+            "/api/task-subtask": _api_task_subtask, "/api/task-undo": _api_task_undo,
+            "/api/task-subtask-conversation": _api_task_subtask_conversation, "/api/task-current": _api_task_current,
             "/api/task-link": _api_task_link, "/api/ticket-url": _api_ticket_url,
             "/api/tasks-root": _api_tasks_root, "/api/tasks-readme": _api_tasks_readme,
             "/api/task-prep": _api_task_prep,

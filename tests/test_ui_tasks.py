@@ -12,7 +12,7 @@ from tsuzuki.tasks import STAGES, TaskFile, stage_label
 from tsuzuki.subtasks import parse_subtasks
 from tsuzuki.taskviews import DirStat, SubtaskDoc, SubtaskView, TaskDetail, TaskFileItem, TaskRow, TaskSessionItem
 from tsuzuki.config import Config
-from tsuzuki.ui_tasks import (DOC_PROMPT_DEFAULT, NO_SUBTASKS, WORKSPACE_NOTE, CardPrep, at_reference, frag_new_task, frag_task_card, frag_task_settings, frag_task_filters,
+from tsuzuki.ui_tasks import (DOC_PROMPT_DEFAULT, NO_SUBTASKS, SUBTASK_PROMPT_DEFAULT, WORKSPACE_NOTE, CardPrep, at_reference, frag_new_task, frag_task_card, frag_task_settings, frag_task_filters,
                               frag_task_file, frag_task_list)
 from tsuzuki.ui_board import frag_task_board
 from tsuzuki.workfile import FileText
@@ -467,7 +467,8 @@ class UiTasksTest(SafeMarkup, unittest.TestCase):
         html = frag_task_card(d, resume_default="vscode")
         m = self.assertSafe(html)
         self.assertTrue(html.startswith('<div class="task-card" data-task="2026-11-20-a" data-mtime="1795243515.25" '
-                                        'data-size="321" data-hows="vscode,copy">'), html[:200])
+                                        'data-size="321" data-hows="vscode,copy" data-sub-prompt="@/Users/me/tasks/2026-11-20-a/'
+                                        'task.md を読んで、サブタスク「{subtask}」を進めてください。">'), html[:300])
         self.assertIn("<h4>ログインのセッション切れを延ばす</h4>", html)
         meta = re.search(r'<div class="meta">(.*?)</div>', html).group(1)
         meta = re.sub(r"<button.*?</button>", "", meta)  # パスの後ろのコピーのボタンは別に調べる
@@ -853,6 +854,7 @@ class UiTasksTest(SafeMarkup, unittest.TestCase):
         self.assertIn('data-hows="copy"', frag_task_card(make_detail(), resume_default="copy"))
         self.assertIn('data-prompt="@%s/research-expiry.md を読んで、書かれている作業を進めてください。"' % TASK, both)
         self.assertEqual(DOC_PROMPT_DEFAULT, Config().doc_conversation_prompt)
+        self.assertEqual(SUBTASK_PROMPT_DEFAULT, Config().subtask_conversation_prompt)
 
     def test_cleanup_candidates(self):
         # 片付け候補：印と「ゴミ箱へ」（確かめる文つき）。資料の行にも作業用のファイルの行にも。見つからなければ出さない

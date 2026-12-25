@@ -844,7 +844,8 @@ mark.find.cur { background: var(--find-current); box-shadow: 0 0 0 1px var(--fin
 .doc-conv-form { display: grid; gap: .35rem; margin: .2rem 0 .5rem 1.5rem; padding: .5rem .7rem; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-primary); }
 .doc-conv-form label { display: grid; grid-template-columns: 4em minmax(0, 1fr); align-items: center; gap: .5rem; }
 .doc-conv-form label > span { font-size: calc(11px * var(--text-scale)); color: var(--text-secondary); }
-.doc-conv-form input, .doc-conv-form select { min-width: 0; border: 1px solid var(--border); border-radius: 6px; padding: .15rem .4rem; background: var(--bg-secondary); }
+.doc-conv-form textarea, .doc-conv-form select { min-width: 0; border: 1px solid var(--border); border-radius: 6px; padding: .15rem .4rem; background: var(--bg-secondary); }
+.doc-conv-form textarea { font: inherit; font-size: calc(12px * var(--text-scale)); resize: vertical; line-height: 1.5; overflow-wrap: anywhere; }
 .doc-conv-form .btns { justify-content: flex-start; }
 .task-card .doc .rl, .task-card .doc .tm, .task-card .doc .sz { font-size: calc(11px * var(--text-scale)); color: var(--text-secondary); }
 .task-card .doc .tm, .task-card .doc .sz { text-align: right; font-variant-numeric: tabular-nums; }
@@ -1226,11 +1227,13 @@ body.show-board #panel-close {
 body.show-board #panel-close:hover { border-color: var(--accent); }
 body.show-board #tabs, body.show-board #find { padding-right: 3rem; }
 
+/* 3列の幅：「済み」は件数だけに畳んでいる間がほとんどなので、ほかの半分にする */
+body.show-board #list { --sub-cols: minmax(0, 1fr) minmax(0, 1fr) minmax(0, .5fr); }
 .boardtop { position: sticky; top: 0; z-index: 2; background: var(--bg-primary); }
 .boardtop .listhead { position: static; }
 .bhead, .brow { display: grid; grid-template-columns: calc(16rem * var(--text-scale)) minmax(0, 1fr); column-gap: .6rem; padding: 0 .6rem; }
 .bhead {
-  grid-template-columns: calc(16rem * var(--text-scale)) repeat(3, minmax(0, 1fr));
+  grid-template-columns: calc(16rem * var(--text-scale)) var(--sub-cols);
   padding-block: .25rem;
   font-size: calc(11px * var(--text-scale));
   font-weight: 600;
@@ -1267,7 +1270,7 @@ body.show-board #tabs, body.show-board #find { padding-right: 3rem; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.bcols { grid-column: 2; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .6rem; min-width: 0; }
+.bcols { grid-column: 2; display: grid; grid-template-columns: var(--sub-cols); gap: .6rem; min-width: 0; }
 .bcols .sub-col { min-height: 2.4rem; }
 .bcols .sub-col > .ch { display: none; }
 .bcols .sub-col > .more { align-self: flex-start; padding: .05rem .25rem; }
@@ -1277,6 +1280,8 @@ body.show-board #tabs, body.show-board #find { padding-right: 3rem; }
 .bcols .sub { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: .8rem; padding: .2rem .5rem; }
 .bcols .sub .sx { flex: 0 1 auto; min-width: 0; }
 .bcols .sbtns { margin: 0 0 0 auto; }
+.bcols .sub-more { margin-left: 0; }
+.bcols .sub-edit, .bdone > .doc-conv-form { margin-top: .1rem; }
 .bdone > summary { padding: .05rem .25rem; font-size: calc(11px * var(--text-scale)); color: var(--text-secondary); cursor: pointer; }
 .bdone > .sub { margin-top: .35rem; }
 @container (max-width: 819.98px) {
@@ -1398,6 +1403,15 @@ body.show-board #tabs, body.show-board #find { padding-right: 3rem; }
 .sn .mk { flex: none; color: var(--text-tertiary); }
 .sbtns { display: flex; flex-wrap: wrap; gap: .15rem .6rem; margin-top: .25rem; }
 .sbtns .more { font-size: calc(10px * var(--text-scale)); }
+.sbtns .sub-more { margin-left: auto; padding: 0 .3rem; line-height: 1.2; }
+/* 札の「⋯」で開く欄：文を直す・会話を始める・やめにする・消す（会話の欄は資料のものと同じ .doc-conv-form） */
+.sub-edit { display: grid; gap: .35rem; padding: .4rem .5rem; border: 1px solid var(--accent); border-radius: 7px; background: var(--bg-primary); }
+.sub-edit input { min-width: 0; padding: .2rem .4rem; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-secondary); }
+.sub-edit input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.sub-edit .btns { flex-wrap: wrap; justify-content: flex-start; gap: .3rem; }
+.sub-col .doc-conv-form { margin: 0; padding: .4rem .5rem; }
+.sub-col .doc-conv-form label:first-child { grid-template-columns: minmax(0, 1fr); gap: .15rem; }  /* 狭い列では、依頼の欄を幅いっぱいに */
+.sub-edit .btn, .sub-col .doc-conv-form .btn { padding: .1rem .5rem; font-size: calc(11px * var(--text-scale)); }
 /* 資料と作業用のファイルの行の2行目：そのファイルを書いたサブタスク（題とファイル名の列から右の端まで。行の列は
    変えない） */
 .task-card .doc .subs { grid-column: 5 / -1; grid-row: 2; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: calc(11px * var(--text-scale)); color: var(--accent); }

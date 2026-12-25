@@ -72,7 +72,7 @@ class BoardTest(SafeMarkup, unittest.TestCase):
         html = frag_task_board([row()], status="open")
         self.assertSafe(html)
         # サブタスクを読んだときの task.md の時刻と大きさ（台帳のものではない）
-        self.assertIn('<div class="brow" data-task="2026-11-20-a" data-mtime="1795243520.5" data-size="654">', html)
+        self.assertIn('<div class="brow" data-task="2026-11-20-a" data-mtime="1795243520.5" data-size="654" ', html)
         texts = {state: re.findall(r'data-text="([^"]*)"', column(html, state)) for state in ("todo", "doing", "done")}
         self.assertEqual(texts, {"todo": ["作る", "試す"], "doing": ["**延長**の設計"],
                                  "done": ["調べる", "写真からも引く"]})  # やめたものは済みの列
@@ -84,6 +84,15 @@ class BoardTest(SafeMarkup, unittest.TestCase):
         self.assertTrue(column(html, "done").endswith("</details></div></div></div>"
                                                       '<div class="listnote">%s</div>' % BOARD_NOTE))
         self.assertIn('<details class="bdone"><summary>2件</summary><div class="sub done"', html)
+
+    def test_a_conversation_can_start_from_a_subtask(self):
+        html = frag_task_board([row(task_md="/t/a b/task.md")], status="open", hows=["terminal", "copy"],
+                               subtask_prompt="@{task_md} の「{subtask}」")
+        m = self.assertSafe(html)
+        self.assertEqual((m.values("data-hows"), m.values("data-sub-prompt")),
+                         (["terminal,copy"], ['@"/t/a b/task.md" の「{subtask}」']))  # {subtask} は画面が札の文に替える
+        self.assertEqual(html.count('<button class="more sub-more" data-action="subtask-more" '
+                                    'aria-label="文を直す・会話を始める・やめにする・消す"'), 5)
 
     def test_subtasks_can_be_added_on_the_row(self):
         todo = column(frag_task_board([row(subtasks=[], sub_done=0, sub_total=0)], status="open"), "todo")

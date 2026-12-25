@@ -6,23 +6,25 @@
 行（.brow）は、サブタスクを読んだときの task.md の更新時刻（repr）と大きさを持つ。段階の選択欄は、台帳の更新時刻と
 大きさを持ち、/api/task-stage に送る。文字はすべてエスケープする（目的とサブタスクの文はインラインの書式だけ）。
 """
-from typing import List
+from typing import List, Sequence
 
 from tsuzuki.render import fmt_local, render_inline
 from tsuzuki.subtasks import Subtask
 from tsuzuki.tasks import STAGES, stage_label
 from tsuzuki.taskviews import TaskRow
 from tsuzuki.ui_render import _attrs, _button, _e, _join, _n, live_badge
-from tsuzuki.ui_tasks import (FROM_PR, STATUS_HEADS, SUB_COLUMNS, _line2, _ticket_short, sub_column, subtask_card,
-                              subtask_form, view_switch)
+from tsuzuki.ui_tasks import (FROM_PR, STATUS_HEADS, SUB_COLUMNS, SUBTASK_PROMPT_DEFAULT, _line2, _ticket_short,
+                              sub_column, subtask_box, subtask_card, subtask_form, view_switch)
 
 BOARD_NOTE = ("サブタスクは、札をドラッグするか、札のボタンで動かします（task.md の「## サブタスク」に書きます）。"
+              "「⋯」で、文を直したり、そのサブタスクから会話を始めたりできます。"
               "タスクの名前を押すと、カードが右に出ます")
 
 
-def frag_task_board(rows: List[TaskRow], *, status: str) -> str:
+def frag_task_board(rows: List[TaskRow], *, status: str, hows: Sequence[str] = (),
+                    subtask_prompt: str = SUBTASK_PROMPT_DEFAULT) -> str:
     """上に件数と「一覧・ボード」の切り替えと「＋ 新しいタスク」と列の見出し、その下にタスクの行。今のタスクを先に、
-    あとは rows の順（最後の動きの新しい順）。"""
+    あとは rows の順（最後の動きの新しい順）。hows と subtask_prompt は、サブタスクから始める会話の開き方と依頼の雛形。"""
     head = "%s %s件 ・ 最近動いた順" % (STATUS_HEADS.get(status, STATUS_HEADS["open"]), _n(len(rows)))
     out = ['<div class="boardtop"><div class="listhead"><span>%s</span>%s%s</div>' % (
         _e(head), view_switch(board=True), _button("＋ 新しいタスク", "btn", ("data-action", "new-task")))]
@@ -31,18 +33,19 @@ def frag_task_board(rows: List[TaskRow], *, status: str) -> str:
         return "".join(out)
     out.append('<div class="bhead"><span>タスク</span>%s</div></div>' % "".join(
         "<span>%s</span>" % label for _, label in SUB_COLUMNS))
-    out += [_board_row(r) for r in sorted(rows, key=lambda r: not r.current)]  # 安定な並べ替え
+    out += [_board_row(r, hows, subtask_prompt) for r in sorted(rows, key=lambda r: not r.current)]  # 安定な並べ替え
     out.append('<div class="listnote">%s</div>' % _e(BOARD_NOTE))
     return "".join(out)
 
 
-def _board_row(r: TaskRow) -> str:
+def _board_row(r: TaskRow, hows: Sequence[str], prompt: str) -> str:
     cls = "brow" + (" cur" if r.current else "") + (" wait" if r.status == "waiting" else "")
     purpose = '<div%s><span class="lab">目的</span>%s</div>' % (
         _attrs(("class", "bp"), ("title", r.purpose)), render_inline(r.purpose)) if r.purpose else ""
     cols = "".join(_column(r, state, label, sub_column(r.subtasks, state)) for state, label in SUB_COLUMNS)
     return "<div%s>%s%s<div class=\"bcols\">%s</div></div>" % (
-        _attrs(("class", cls), ("data-task", r.name), ("data-mtime", repr(r.sub_mtime)), ("data-size", r.sub_size)),
+        _attrs(("class", cls), ("data-task", r.name), ("data-mtime", repr(r.sub_mtime)), ("data-size", r.sub_size),
+               *subtask_box(r.task_md, hows, prompt)),
         _task_cell(r), purpose, cols)
 
 

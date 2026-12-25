@@ -1,7 +1,8 @@
 """タスクのフォルダーへ書き込む唯一のコード。
 
 書くのは「新しいタスクのフォルダーと task.md」と「既存の task.md の見出し情報の行と待っていることの欄」と、
-サブタスクの節の1行（箱の印を変える、末尾に1行足す。節がなければ節を作る）だけ。
+サブタスクの節の1行（箱の印か文を変える、消す、末尾に1行足す。節がなければ節を作る）だけ。画面から段階・待ち・
+サブタスクを書いた直後は、書く前の中身に戻せる（undo_edit。今の中身が書いた後のままのときだけ）。
 画面の設定から変えるのは title / ticket / repo / workspace の行と、題が変わったときの本文の見出しと、短い名前を
 変えたときの former_names の行（前のフォルダー名を足す）だけ。短い名前を変えたときは、フォルダーの名前も変える（下）。
 あとは、頼まれたときにタスクのフォルダーか、その中の1つのファイルをゴミ箱へ動かす（消さずに、動かすだけ）ことと、ほかの場所の資料を
@@ -15,6 +16,7 @@ import shutil
 import stat
 import tempfile
 import unicodedata
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
@@ -27,6 +29,9 @@ from tsuzuki.tasks import (_FENCE, _H1, _H2, STAGES, TASK_MD, created_from_name,
 from tsuzuki.workspace import WorkspaceError, first_folder
 
 CHANGED = "task.md が変わりました。読み直してください"
+UNDO_STALE = "その後に task.md が変わったので、元に戻せません"
+SUBTASK_HAS_NOTES = "下に補足の行があるので、消せません。「やめにする」を使うか、task.md で消してください"
+BAD_SUBTASK_TEXT = "この文は、サブタスクの1行として書けません"
 NO_TRASH = "このディスクのゴミ箱が見つかりません。Finder でゴミ箱に入れてください"
 CANNOT_TRASH = "ゴミ箱に入れられませんでした（%s）。Finder でゴミ箱に入れてください"
 NOT_A_TASK_FOLDER = "ゴミ箱に入れられるのはタスクのフォルダーだけです: %s"
@@ -54,6 +59,14 @@ _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")  # splitlines が行�
 
 class TaskWriteError(Exception):
     pass
+
+
+@dataclass(frozen=True)
+class Edit:
+    """task.md の1回の書き込み：書く前と後の全文（バイト）と、書いたファイルの更新時刻。"""
+    before: bytes
+    after: bytes
+    mtime: float
 
 
 def normalize_short_name(name: str) -> str:
@@ -345,7 +358,7 @@ def _move_to_trash(real: str, *, home: str, now: Optional[datetime], trash_dir: 
 
 
 def set_fields(task_md: Path, tasks_root: Path, changes: Dict[str, str], *, expect_mtime: Optional[float] = None,
-               expect_size: Optional[int] = None, claude_dir: Optional[Path] = None) -> None:
+               expect_size: Optional[int] = None, claude_dir: Optional[Path] = None) -> Edit:
     for key, value in changes.items():
         if key not in _ALLOWED_KEYS:
             raise TaskWriteError("変えられない項目です: %s" % key)
@@ -355,51 +368,85 @@ def set_fields(task_md: Path, tasks_root: Path, changes: Dict[str, str], *, expe
             raise TaskWriteError("段階の値が正しくありません: %s" % value)
         if key == "waiting" and value not in ("true", "false"):
             raise TaskWriteError("waiting は true か false で指定してください: %s" % value)
-    _edit(task_md, tasks_root, lambda text: _rewrite(text, changes), expect_mtime=expect_mtime,
-          expect_size=expect_size, claude_dir=claude_dir)
+    return _edit(task_md, tasks_root, lambda text: _rewrite(text, changes), expect_mtime=expect_mtime,
+                 expect_size=expect_size, claude_dir=claude_dir)
 
 
 def set_waiting(task_md: Path, tasks_root: Path, *, waiting: bool, reason: Optional[str],
                 expect_mtime: Optional[float] = None, expect_size: Optional[int] = None,
-                claude_dir: Optional[Path] = None) -> None:
+                claude_dir: Optional[Path] = None) -> Edit:
     """waiting の行を書き、reason があれば「## 待っていること」の欄も同じ置き換えで書く（reason が None なら行だけ）。"""
     content = None if reason is None else section_text(reason)
 
     def transform(text: str) -> str:
         new = _rewrite(text, {"waiting": "true" if waiting else "false"})
         return new if content is None else replace_section(new, WAITING_SECTION, content)
-    _edit(task_md, tasks_root, transform, expect_mtime=expect_mtime, expect_size=expect_size, claude_dir=claude_dir)
+    return _edit(task_md, tasks_root, transform, expect_mtime=expect_mtime, expect_size=expect_size,
+                 claude_dir=claude_dir)
 
 
 def set_subtask_state(task_md: Path, tasks_root: Path, *, index: int, state: str, expect_text: str,
                       expect_mtime: Optional[float] = None, expect_size: Optional[int] = None,
-                      claude_dir: Optional[Path] = None) -> None:
+                      claude_dir: Optional[Path] = None) -> Edit:
     """「## サブタスク」の index 番目の行の箱を state の印にする（その1行だけ。箱がなければ足す）。カードを出した
     ときの時刻と大きさが違うか、その行の文が expect_text と違えば CHANGED（書かない）。"""
     if state not in ST.STATES:
         raise TaskWriteError("サブタスクの状態が正しくありません: %s" % state)
 
+    return _edit(task_md, tasks_root, _subtask_transform(lambda text: ST.set_state(text, index, state, expect_text)),
+                 expect_mtime=expect_mtime, expect_size=expect_size, claude_dir=claude_dir)
+
+
+def set_subtask_text(task_md: Path, tasks_root: Path, *, index: int, text: str, expect_text: str,
+                     expect_mtime: Optional[float] = None, expect_size: Optional[int] = None,
+                     claude_dir: Optional[Path] = None) -> Edit:
+    """「## サブタスク」の index 番目の行の文を text にする（箱とほかの行はそのまま）。断る決まりは set_subtask_state と
+    add_subtask と同じ。もう上限より長い文は、今の長さまで書ける（Claude が書いた長い文の誤字だけを直せるように）。"""
+    title = _subtask_title(text, max(ST.MAX_TEXT, len(expect_text)))
+    return _edit(task_md, tasks_root, _subtask_transform(lambda body: ST.set_text(body, index, title, expect_text)),
+                 expect_mtime=expect_mtime, expect_size=expect_size, claude_dir=claude_dir)
+
+
+def remove_subtask(task_md: Path, tasks_root: Path, *, index: int, expect_text: str,
+                   expect_mtime: Optional[float] = None, expect_size: Optional[int] = None,
+                   claude_dir: Optional[Path] = None) -> Edit:
+    """「## サブタスク」の index 番目の行を消す（その1行だけ）。下に補足の行があれば断る。"""
+    return _edit(task_md, tasks_root, _subtask_transform(lambda body: ST.remove_subtask(body, index, expect_text)),
+                 expect_mtime=expect_mtime, expect_size=expect_size, claude_dir=claude_dir)
+
+
+def _subtask_transform(change: Callable[[str], str]) -> Callable[[str], str]:
+    """サブタスクの書き換え（subtasks.py）の断りを、画面に出す文に替える。"""
     def transform(text: str) -> str:
         try:
-            return ST.set_state(text, index, state, expect_text)
+            return change(text)
         except ST.SubtaskMismatch:
             raise TaskWriteError(CHANGED)
-    _edit(task_md, tasks_root, transform, expect_mtime=expect_mtime, expect_size=expect_size, claude_dir=claude_dir)
+        except ST.SubtaskHasNotes:
+            raise TaskWriteError(SUBTASK_HAS_NOTES)
+        except ST.BadSubtaskText:
+            raise TaskWriteError(BAD_SUBTASK_TEXT)
+    return transform
 
 
 def add_subtask(task_md: Path, tasks_root: Path, *, text: str, expect_mtime: Optional[float] = None,
-                expect_size: Optional[int] = None, claude_dir: Optional[Path] = None) -> None:
+                expect_size: Optional[int] = None, claude_dir: Optional[Path] = None) -> Edit:
     """「## サブタスク」の節の末尾に「- [ ] text」を1行足す（節がなければ「## 目的」の節の次に作る）。text は1行で、
     前後の空白を除いて ST.MAX_TEXT 字まで。"""
+    title = _subtask_title(text, ST.MAX_TEXT)
+    return _edit(task_md, tasks_root, lambda body: ST.add_subtask(body, title), expect_mtime=expect_mtime,
+                 expect_size=expect_size, claude_dir=claude_dir)
+
+
+def _subtask_title(text: str, limit: int) -> str:
     title = text.strip()
     if not title:
         raise TaskWriteError("サブタスクの文を入れてください")
     if _CONTROL.search(title):
         raise TaskWriteError("サブタスクに改行や制御文字は使えません")
-    if len(title) > ST.MAX_TEXT:
-        raise TaskWriteError("サブタスクは %d 字までにしてください" % ST.MAX_TEXT)
-    _edit(task_md, tasks_root, lambda body: ST.add_subtask(body, title), expect_mtime=expect_mtime,
-          expect_size=expect_size, claude_dir=claude_dir)
+    if len(title) > limit:
+        raise TaskWriteError("サブタスクは %d 字までにしてください" % limit)
+    return title
 
 
 def _expand_home(value: str, home: str) -> str:
@@ -485,7 +532,7 @@ def update_settings(task_md: Path, tasks_root: Path, *, title: str, ticket: str,
 
 
 def _edit(task_md: Path, tasks_root: Path, transform: Callable[[str], str], *, expect_mtime: Optional[float],
-          expect_size: Optional[int], claude_dir: Optional[Path]) -> None:
+          expect_size: Optional[int], claude_dir: Optional[Path]) -> Edit:
     """置き場所の確かめ、読み（カードの時刻と大きさが違えば CHANGED）、transform で作った全文での置き換え。"""
     real = _check_inside(task_md, tasks_root)
     _refuse_claude_dir(tasks_root, claude_dir)
@@ -501,7 +548,24 @@ def _edit(task_md: Path, tasks_root: Path, transform: Callable[[str], str], *, e
         raise TaskWriteError("task.md を読めません: %s（%s）" % (task_md, e))
     if expect_size is not None and len(raw) != expect_size:
         raise TaskWriteError(CHANGED)
-    _replace_file(real, transform(text), st.st_mode)
+    new = transform(text).encode("utf-8")
+    return Edit(raw, new, _replace_file(real, new, st.st_mode))
+
+
+def undo_edit(task_md: Path, tasks_root: Path, edit: Edit, *, claude_dir: Optional[Path] = None) -> None:
+    """edit の前の中身に、バイトまで戻す。今のファイルが edit の書いた物のまま（更新時刻も中身も同じ）でなければ
+    UNDO_STALE（その後に Claude や本人が書いた物を消さない）。"""
+    real = _check_inside(task_md, tasks_root)
+    _refuse_claude_dir(tasks_root, claude_dir)
+    try:
+        st = os.stat(real)
+        with open(real, "rb") as f:
+            raw = f.read()
+    except OSError as e:
+        raise TaskWriteError("task.md を読めません: %s（%s）" % (task_md, e))
+    if st.st_mtime != edit.mtime or raw != edit.after:
+        raise TaskWriteError(UNDO_STALE)
+    _replace_file(real, edit.before, st.st_mode)
 
 
 def section_text(text: str) -> str:
@@ -639,13 +703,16 @@ def _rewrite(text: str, changes: Dict[str, str]) -> str:
     return bom + "".join(lines)
 
 
-def _replace_file(real: str, text: str, mode: int) -> None:
+def _replace_file(real: str, data: bytes, mode: int) -> float:
+    """隣に書いてから置き換える（途中で止まっても、半分のファイルを残さない）。書いたファイルの更新時刻を返す。"""
     fd, tmp = tempfile.mkstemp(prefix=".task-", suffix=".tmp", dir=os.path.dirname(real))
     try:
         with os.fdopen(fd, "wb") as f:
-            f.write(text.encode("utf-8"))
+            f.write(data)
         os.chmod(tmp, mode & 0o7777)
+        mtime = os.stat(tmp).st_mtime
         os.replace(tmp, real)
+        return mtime
     except OSError as e:
         try:
             os.unlink(tmp)

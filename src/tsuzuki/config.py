@@ -60,6 +60,7 @@ class Config:
     ticket_url: Optional[str] = None
     new_conversation_prompt: str = "@{task_md} を読んで、次の一手から進めてください。"
     doc_conversation_prompt: str = "@{doc} を読んで、書かれている作業を進めてください。"
+    subtask_conversation_prompt: str = "@{task_md} を読んで、サブタスク「{subtask}」を進めてください。"
     default_branches: List[str] = field(default_factory=lambda: ["main", "master", "develop"])
     cleanup_patterns: List[str] = field(default_factory=lambda: list(DEFAULT_CLEANUP_PATTERNS))
 
@@ -92,6 +93,9 @@ def _validate(cfg: Config) -> None:
     if not isinstance(cfg.doc_conversation_prompt, str) or "{doc}" not in cfg.doc_conversation_prompt:
         raise ConfigError(
             "設定 doc_conversation_prompt は {doc} を含む文字列にしてください: %r" % (cfg.doc_conversation_prompt,))
+    if not isinstance(cfg.subtask_conversation_prompt, str) or "{subtask}" not in cfg.subtask_conversation_prompt:
+        raise ConfigError("設定 subtask_conversation_prompt は {subtask} を含む文字列にしてください: %r"
+                          % (cfg.subtask_conversation_prompt,))
     if not isinstance(cfg.default_branches, list) or not all(isinstance(b, str) for b in cfg.default_branches):
         raise ConfigError("設定 default_branches は文字列の配列にしてください: %r" % (cfg.default_branches,))
     if not isinstance(cfg.cleanup_patterns, list) or not all(isinstance(p, str) and p for p in cfg.cleanup_patterns):

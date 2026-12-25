@@ -1053,6 +1053,12 @@ class TaskServerTest(ServerCase):
                 int(re.search(r'data-size="([^"]*)"', card).group(1)))
 
 
+    def assertWritten(self, r, message):
+        """task.md に書けた答え：文と、「元に戻す」の鍵。"""
+        answer = r.json()
+        self.assertRegex(answer.pop("undo"), r"^[\w-]{16}$")
+        self.assertEqual(answer, {"ok": True, "needs_confirm": False, "message": message})
+
     def test_resume_ignores_a_task_field(self):
         # 続きの再開はタスクのワークスペースを使わない（task は読まない）
         ws_dir = os.path.join(self.root, "ws")
@@ -1796,8 +1802,9 @@ class TaskServerTest(ServerCase):
         card = self.frag("/frag/task/2026-11-20-a")
         st = os.stat(self.task_md)
         self.assertEqual(self.card_stamp(card), (st.st_mtime, st.st_size))
-        self.assertIn('<div class="task-card" data-task="2026-11-20-a" data-mtime="%r" data-size="%d" data-hows="vscode,copy">'
-                      % (st.st_mtime, st.st_size), card)
+        self.assertIn('<div class="task-card" data-task="2026-11-20-a" data-mtime="%r" data-size="%d" data-hows="vscode,copy" '
+                      'data-sub-prompt="@%s を読んで、サブタスク「{subtask}」を進めてください。">'
+                      % (st.st_mtime, st.st_size, self.task_md), card)
         self.assertIn('data-copy="@%s"' % self.task_md, card)
         self.assertIn('data-action="task-conversation" data-how="vscode"', card)
         self.assertIn('class="stp cur" data-action="task-stage" data-stage="チケット"', card)
@@ -1872,7 +1879,7 @@ class TaskServerTest(ServerCase):
         stamp = self.card_stamp(self.frag("/frag/task/2026-11-20-a"))
         r = self.action("/api/task-waiting", {"task": "2026-11-20-a", "waiting": True, "reason": "#45 のレビュー",
                                               "mtime": stamp[0], "size": stamp[1]})
-        self.assertEqual(r.json(), {"ok": True, "needs_confirm": False, "message": "待ちにしました"})
+        self.assertWritten(r, "待ちにしました")
         text = self.text()
         self.assertIn("waiting: true\n", text)
         self.assertEqual(parse_task_md(text).sections["待っていること"], "#45 のレビュー")
@@ -2225,7 +2232,7 @@ class TaskServerTest(ServerCase):
         stamp = self.card_stamp(self.frag("/frag/task/2026-11-20-a"))
         r = self.action("/api/task-stage", {"task": "2026-11-20-a", "stage": "実装", "mtime": stamp[0],
                                             "size": stamp[1]})
-        self.assertEqual(r.json(), {"ok": True, "needs_confirm": False, "message": "段階を「実装・テスト」にしました"})
+        self.assertWritten(r, "段階を「実装・テスト」にしました")
         self.assertEqual(self.text(), (TASK_MD % self.proj).replace("stage: チケット", "stage: 実装"))
         # 書いた後はすぐ台帳に取り込み直すので、取り直したカードの時刻と大きさで続けて操作できる
         card = self.frag("/frag/task/2026-11-20-a")
@@ -2233,7 +2240,7 @@ class TaskServerTest(ServerCase):
         stamp = self.card_stamp(card)
         r = self.action("/api/task-waiting", {"task": "2026-11-20-a", "waiting": True, "mtime": stamp[0],
                                               "size": stamp[1]})
-        self.assertEqual(r.json(), {"ok": True, "needs_confirm": False, "message": "待ちにしました"})
+        self.assertWritten(r, "待ちにしました")
         self.assertIn("waiting: true\n", self.text())
         card = self.frag("/frag/task/2026-11-20-a")
         self.assertIn('data-action="task-waiting" data-waiting="false">待ちを解く', card)
@@ -2252,13 +2259,13 @@ class TaskServerTest(ServerCase):
         stamp = self.card_stamp(card)
         r = self.action("/api/task-subtask", {"task": "2026-11-20-a", "op": "state", "index": 1, "state": "doing",
                                               "text": "作る", "mtime": stamp[0], "size": stamp[1]})
-        self.assertEqual(r.json(), {"ok": True, "needs_confirm": False, "message": "サブタスクを「進行中」にしました"})
+        self.assertWritten(r, "サブタスクを「進行中」にしました")
         self.assertTrue(self.text().endswith("## サブタスク\n\n- [ ] 調べる\n- [/] 作る\n"))
         # 書いた後のカードの時刻と大きさで、続けて足せる。一覧の行とボードの札にも進み具合が出る
         stamp = self.card_stamp(self.frag("/frag/task/2026-11-20-a"))
         r = self.action("/api/task-subtask", {"task": "2026-11-20-a", "op": "add", "text": " 試す ", "mtime": stamp[0],
                                               "size": stamp[1]})
-        self.assertEqual(r.json(), {"ok": True, "needs_confirm": False, "message": "サブタスクを足しました"})
+        self.assertWritten(r, "サブタスクを足しました")
         self.assertTrue(self.text().endswith("- [/] 作る\n- [ ] 試す\n"))
         self.assertIn('<span class="subp">サブタスク 0/3</span>', self.frag("/frag/tasks"))
         self.assertIn('<span class="subp">0/3</span>', self.frag("/frag/task-board"))
@@ -2276,12 +2283,107 @@ class TaskServerTest(ServerCase):
         self.assertEqual(r.json()["message"], "サブタスクに改行や制御文字は使えません")
         self.assertEqual(self.text(), before)
 
+    def subtasks(self, *lines):
+        """## サブタスク を lines にした task.md を台帳に入れ、{task, mtime, size}（操作に添える物）を返す。"""
+        write_file(self.task_md, (TASK_MD % self.proj) + "\n## サブタスク\n" + "".join(x + "\n" for x in lines))
+        self.reindex(tasks_root=Path(self.tasks_root))
+        return self.stamped()
+
+    def stamped(self):
+        st = os.stat(self.task_md)
+        return {"task": "2026-11-20-a", "mtime": st.st_mtime, "size": st.st_size}
+
+    def test_edit_and_remove_a_subtask(self):
+        base = self.subtasks("- [ ] 調べる", "- [/] 作る", "  補足")
+        r = self.action("/api/task-subtask", dict(base, op="edit", index=0, text="調べる", to=" 調べ直す "))
+        self.assertWritten(r, "サブタスクの文を直しました")
+        self.assertTrue(self.text().endswith("- [ ] 調べ直す\n- [/] 作る\n  補足\n"))
+        r = self.action("/api/task-subtask", dict(base, op="remove", index=0, text="調べ直す"))  # 古い時刻と大きさ
+        self.assertEqual(r.json()["message"], CHANGED)
+        r = self.action("/api/task-subtask", dict(self.stamped(), op="remove", index=1, text="作る"))
+        self.assertEqual((r.json()["ok"], r.json()["message"]), (False, taskwrite.SUBTASK_HAS_NOTES))
+        r = self.action("/api/task-subtask", dict(self.stamped(), op="remove", index=0, text="調べ直す"))
+        self.assertWritten(r, "サブタスクを消しました")
+        self.assertTrue(self.text().endswith("## サブタスク\n- [/] 作る\n  補足\n"))
+
+    def test_undo(self):
+        base = self.subtasks("- [ ] 調べる", "- [ ] 作る")
+        original = self.text()
+        r = self.action("/api/task-subtask", dict(base, op="state", index=0, state="done", text="調べる")).json()
+        self.assertIn('<span class="subp">1/2</span>', self.frag("/frag/task-board"))
+        back = self.action("/api/task-undo", {"undo": r["undo"]})
+        self.assertEqual(back.json(), {"ok": True, "needs_confirm": False, "message": server.UNDONE})
+        self.assertEqual(self.text(), original)
+        self.assertIn('<span class="subp">0/2</span>', self.frag("/frag/task-board"))  # 台帳と画面も戻る
+        # 1回だけ。知らない鍵も断る
+        for key in (r["undo"], "nope"):
+            self.assertEqual(self.action("/api/task-undo", {"undo": key}).json()["message"], server.NOTHING_TO_UNDO)
+        # 段階も戻る。その後に書き足されていれば、戻さない
+        r = self.action("/api/task-stage", dict(self.stamped(), stage="完了")).json()
+        self.assertTrue(self.action("/api/task-undo", {"undo": r["undo"]}).json()["ok"])
+        self.assertEqual(self.text(), original)
+        r = self.action("/api/task-stage", dict(self.stamped(), stage="完了")).json()
+        with open(self.task_md, "a", encoding="utf-8") as f:
+            f.write("- [ ] Claude が足した\n")
+        later = self.text()
+        self.assertEqual(self.action("/api/task-undo", {"undo": r["undo"]}).json()["message"], taskwrite.UNDO_STALE)
+        self.assertEqual(self.text(), later)
+        # 中身が変わらない書き込みと、書けなかったときは、戻す物がない
+        r = self.action("/api/task-stage", dict(self.stamped(), stage="完了")).json()
+        self.assertEqual((r["ok"], "undo" in r), (True, False))
+        self.assertNotIn("undo", self.action("/api/task-stage", dict(base, stage="調査")).json())
+        self.assertEqual(self.post("/api/task-undo", {"undo": "x"}, cookie=True).status, 403)  # CSRF がない
+
+    def test_undo_keeps_only_the_latest_writes(self):
+        self.subtasks("- [ ] 調べる")
+        keys = []
+        for i in range(server.UNDO_KEEP + 1):
+            r = self.action("/api/task-subtask", dict(self.stamped(), op="state", index=0, text="調べる",
+                                                      state="doing" if i % 2 else "done")).json()
+            keys.append(r["undo"])
+        self.assertEqual(self.action("/api/task-undo", {"undo": keys[0]}).json()["message"], server.NOTHING_TO_UNDO)
+        self.assertTrue(self.action("/api/task-undo", {"undo": keys[-1]}).json()["ok"])
+
+    def test_subtask_conversation(self):
+        base = dict(self.subtasks("- [ ] 調べる", "- [/] 作る"), index=0, text="調べる", how="copy", model="")
+        prompt = "@%s を読んで、サブタスク「調べる」を進めてください。" % self.task_md
+        r = self.action("/api/task-subtask-conversation", dict(base, prompt=prompt)).json()
+        # 始めたら、未着手のサブタスクは進行中になる（元に戻せる）
+        self.assertEqual((r["ok"], r["message"], r["command"]),
+                         (True, "コマンドをコピーしました。サブタスクを「進行中」にしました", "cd %s && claude '%s'" % (self.proj, prompt)))
+        self.assertTrue(self.text().endswith("- [/] 調べる\n- [/] 作る\n"))
+        self.assertTrue(self.action("/api/task-undo", {"undo": r["undo"]}).json()["ok"])
+        # もう進行中なら、箱は書かない
+        before = self.text()
+        r = self.action("/api/task-subtask-conversation", dict(base, index=1, text="作る", prompt="x", model="opus",
+                                                               how="terminal")).json()
+        self.assertEqual((r["message"], "undo" in r), ("Terminal で新しい会話を始めました", False))
+        self.assertIn("claude --model opus", self.calls[-1][2])
+        self.assertEqual(self.text(), before)
+        # 時刻が古くて箱を書けなければ、会話だけ始めて、そう知らせる
+        r = self.action("/api/task-subtask-conversation", dict(base, prompt="x", mtime=1.0)).json()
+        self.assertEqual((r["ok"], r["message"]), (True, "コマンドをコピーしました" + server.SUBTASK_NOT_BEGUN % CHANGED))
+        self.assertEqual(self.text(), before)
+
+    def test_subtask_conversation_is_refused_before_starting(self):
+        base = dict(self.subtasks("- [ ] 調べる"), index=0, text="調べる", how="terminal", prompt="x", model="")
+        before = self.text()
+        for change, message in ((dict(text="作る"), CHANGED), (dict(index=1), CHANGED), (dict(prompt=" "), server.EMPTY_PROMPT),
+                                (dict(prompt="--x"), server.DASH_PROMPT), (dict(prompt="a\nb"), server.CONTROL_IN_PROMPT),
+                                (dict(how="ssh"), "開き方が正しくありません"), (dict(task="nope"), "台帳にないタスクです")):
+            with self.subTest(change=change):
+                r = self.action("/api/task-subtask-conversation", dict(base, **change)).json()
+                self.assertEqual((r["ok"], r["message"]), (False, message))
+        self.assertEqual(self.action("/api/task-subtask-conversation", dict(base, model="gpt")).status, 400)
+        self.assertEqual((self.calls, self.text()), ([], before))
+
     def test_subtask_requests_are_checked(self):
         st = os.stat(self.task_md)
         good = {"task": "2026-11-20-a", "mtime": st.st_mtime, "size": st.st_size, "text": "x"}
         for body in (dict(good, op="move"), dict(good, op=1), dict(good, op="state", index="0", state="done"),
                      dict(good, op="state", index=-1, state="done"), dict(good, op="state", index=0, state="later"),
                      dict(good, op="state", index=True, state="done"), dict(good, op="add", text=None),
+                     dict(good, op="edit", index=0), dict(good, op="edit", index=0, to=1), dict(good, op="remove"),
                      {"task": "2026-11-20-a", "op": "add", "text": "x"}):
             with self.subTest(body=body):
                 self.assertEqual(self.action("/api/task-subtask", body).status, 400)
@@ -2320,7 +2422,8 @@ class TaskServerTest(ServerCase):
 
         def row():
             board = self.frag("/frag/task-board")
-            found = re.search(r'<div class="brow" data-task="2026-11-20-a" data-mtime="([^"]*)" data-size="([^"]*)">', board)
+            found = re.search(r'<div class="brow" data-task="2026-11-20-a" data-mtime="([^"]*)" data-size="([^"]*)" '
+                              r'data-hows="vscode,copy" data-sub-prompt="@[^"]*/task\.md を読んで、サブタスク「\{subtask\}」', board)
             return board, float(found.group(1)), int(found.group(2))
         board, mtime, size = row()
         self.assertIn("<span>進行中と待ち 2件 ・ 最近動いた順</span>", board)

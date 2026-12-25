@@ -72,6 +72,7 @@ class TaskRow:
     subtasks: List[ST.Subtask] = field(default_factory=list)  # ボードに並べるサブタスク（書いた順）
     sub_mtime: float = 0.0  # subtasks を読んだときの task.md の更新時刻と大きさ（ボードからサブタスクを書くときに送り返す）
     sub_size: int = 0
+    task_md: str = ""  # task.md のパス（ボードのサブタスクから会話を始める依頼に使う）
     md_mtime: float = 0.0  # 台帳の task.md の更新時刻と大きさ（ボードから段階を変えるときに送り返す）
     md_size: int = 0
     current: bool = False  # 今のタスク（taskcurrent）
@@ -349,7 +350,8 @@ def _task_row(r: sqlite3.Row, sessions: List[sqlite3.Row], prs: List[str], place
     if not line2:
         recap = next((s["recap"].strip() for s in ordered if s["recap"] and s["recap"].strip()), "")
         label, line2 = ("要約", recap) if recap else ("", "")
-    subs, sub_mtime, sub_size = _read_subtasks(os.path.join(r["path"], T.TASK_MD))
+    task_md = os.path.join(r["path"], T.TASK_MD)
+    subs, sub_mtime, sub_size = _read_subtasks(task_md)
     done, total = ST.progress(subs)
     return TaskRow(
         name=r["name"], title=r["title"], ticket=r["ticket"], stage=stage, stage_label=T.stage_label(stage),
@@ -359,7 +361,7 @@ def _task_row(r: sqlite3.Row, sessions: List[sqlite3.Row], prs: List[str], place
         live=any(s["id"] in live for s in sessions), pr_numbers=_pr_numbers(prs), line2_label=label, line2=line2,
         live_label=most_urgent(live.get(s["id"]) for s in sessions), after_handoff=after_handoff,
         purpose=_BULLET_PREFIX.sub("", " ".join((sections.get("目的") or "").split())), sub_done=done, sub_total=total,
-        subtasks=subs, sub_mtime=sub_mtime, sub_size=sub_size, md_mtime=r["md_mtime"] or 0.0,
+        subtasks=subs, sub_mtime=sub_mtime, sub_size=sub_size, task_md=task_md, md_mtime=r["md_mtime"] or 0.0,
         md_size=r["md_size"] or 0, current=current)
 
 
