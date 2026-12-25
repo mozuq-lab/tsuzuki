@@ -632,16 +632,19 @@ class TaskViewsTest(unittest.TestCase):
         Path(task_dir, "task.md").write_text("---\ntitle: t\nstage: 実装\n---\n\n" + body, encoding="utf-8")
 
     def test_rows_carry_the_purpose_the_subtask_progress_and_the_stamp(self):
-        d = self.add_task("a", sections={"目的": "- 期限を延ばす\n- 二行目"})
+        d = self.add_task("a", sections={"目的": "- 期限を\n  延ばす\n- 二行目"})
         with self.conn:
             self.conn.execute("UPDATE tasks SET md_size = 321 WHERE name = 'a'")
         self.write_md(d, "## サブタスク\n\n- [x] 調べる\n- [/] 作る\n- [/] 直す\n- [ ] 試す\n- [-] やめた\n")
         self.add_task("b")  # task.md がない
         rows = {r.name: r for r in list_tasks(self.conn, live={})}
         a, b = rows["a"], rows["b"]
-        self.assertEqual((a.purpose, a.sub_done, a.sub_total, a.sub_now), ("期限を延ばす", 1, 4, "作る"))
-        self.assertEqual((a.md_mtime, a.md_size), (1000001.0, 321))
-        self.assertEqual((b.purpose, b.sub_done, b.sub_total, b.sub_now), ("", 0, 0, ""))
+        self.assertEqual((a.purpose, a.sub_done, a.sub_total), ("期限を 延ばす - 二行目", 1, 4))
+        self.assertEqual([s.state for s in a.subtasks], ["done", "doing", "doing", "todo", "dropped"])
+        self.assertEqual((a.md_mtime, a.md_size), (1000001.0, 321))  # 台帳のもの
+        st = os.stat(d + "/task.md")  # サブタスクの方は、読んだときのファイルのもの
+        self.assertEqual((a.sub_mtime, a.sub_size), (st.st_mtime, st.st_size))
+        self.assertEqual((b.purpose, b.sub_done, b.sub_total, b.subtasks, b.sub_mtime, b.sub_size), ("", 0, 0, [], 0.0, 0))
         self.assertEqual(self.detail("a").row.sub_total, 4)
 
     def test_read_subtasks_remembers_until_the_file_changes(self):

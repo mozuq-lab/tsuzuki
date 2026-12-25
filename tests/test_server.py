@@ -916,10 +916,10 @@ class ServerTest(ServerCase):
 
     def test_status_fields(self):
         st = self.status()
-        self.assertEqual(sorted(st), ["counts", "errors", "format_warning", "indexing", "last_update_at", "now",
+        self.assertEqual(sorted(st), ["counts", "errors", "format_warning", "indexing", "last_update_at", "live_sig",
                                       "source_warning", "task_current"])
         self.assertIsNone(st["task_current"])  # 今のタスクを選んでいない
-        self.assertEqual(st["now"]["turn"], 0)
+        self.assertRegex(st["live_sig"], r"^[0-9a-f]{16}$")
         self.assertRegex(st["last_update_at"], r"^\d{4}-\d\d-\d\dT")
         self.assertEqual(st["counts"], {"interactive": 1, "headless": 2, "documents": 2})
         self.assertEqual((st["indexing"], st["format_warning"], st["source_warning"], st["errors"]),
@@ -2261,7 +2261,7 @@ class TaskServerTest(ServerCase):
         self.assertEqual(r.json(), {"ok": True, "needs_confirm": False, "message": "サブタスクを足しました"})
         self.assertTrue(self.text().endswith("- [/] 作る\n- [ ] 試す\n"))
         self.assertIn('<span class="subp">サブタスク 0/3</span>', self.frag("/frag/tasks"))
-        self.assertIn('<div class="bn">▶ 作る</div>', self.frag("/frag/task-board"))
+        self.assertIn('<span class="subp">0/3</span>', self.frag("/frag/task-board"))
         # 古い時刻と大きさ、画面に出したときと違う文では書かない
         before = self.text()
         r = self.action("/api/task-subtask", {"task": "2026-11-20-a", "op": "state", "index": 0, "state": "done",
@@ -2313,14 +2313,37 @@ class TaskServerTest(ServerCase):
         self.assertIsNone(self.get("/api/status", cookie=True).json()["task_current"])
 
     def test_the_board(self):
-        board = self.frag("/frag/task-board")
-        self.assertIn('<span>進行中と待ち 2件 ・ 段階ごと</span>', board)
-        self.assertIn('<div class="bcol" data-stage="チケット"><div class="ch">チケット <em>2</em></div>', board)
-        self.assertNotIn('data-stage="完了"', board)
+        write_file(self.task_md, (TASK_MD % self.proj) + "\n## サブタスク\n\n- [ ] 調べる\n- [ ] 作る\n")
+        self.reindex(tasks_root=Path(self.tasks_root))
+        with open(self.task_md, "a", encoding="utf-8") as f:  # 台帳の更新の後に Claude が書き足した
+            f.write("- [ ] 試す\n")
+
+        def row():
+            board = self.frag("/frag/task-board")
+            found = re.search(r'<div class="brow" data-task="2026-11-20-a" data-mtime="([^"]*)" data-size="([^"]*)">', board)
+            return board, float(found.group(1)), int(found.group(2))
+        board, mtime, size = row()
+        self.assertIn("<span>進行中と待ち 2件 ・ 最近動いた順</span>", board)
+        # 行は今のファイルから読んだサブタスクと、そのときの時刻・大きさを持つので、台帳の更新を待たずに書ける
         st = os.stat(self.task_md)
-        self.assertIn('data-task="2026-11-20-a" draggable="true" data-stage="チケット" data-mtime="%r" data-size="%d"'
-                      % (st.st_mtime, st.st_size), board)
-        self.assertIn('data-stage="完了"', self.frag("/frag/task-board?status=all"))
+        self.assertEqual((mtime, size), (st.st_mtime, st.st_size))
+        r = self.action("/api/task-subtask", {"task": "2026-11-20-a", "op": "state", "index": 2, "state": "doing",
+                                              "text": "試す", "mtime": mtime, "size": size})
+        self.assertTrue(r.json()["ok"], r.json())
+        self.assertTrue(self.text().endswith("- [ ] 作る\n- [/] 試す\n"))
+        board, mtime, size = row()
+        r = self.action("/api/task-subtask", {"task": "2026-11-20-a", "op": "add", "text": "見せる", "mtime": mtime,
+                                              "size": size})
+        self.assertTrue(r.json()["ok"], r.json())
+        # 段階の選択欄は、台帳の時刻と大きさで書く
+        board = row()[0]
+        pick = re.search(r'data-stage="チケット" data-mtime="([^"]*)" data-size="([^"]*)"',
+                         board[board.index('<div class="brow" data-task="2026-11-20-a"'):])
+        r = self.action("/api/task-stage", {"task": "2026-11-20-a", "stage": "調査", "mtime": float(pick.group(1)),
+                                            "size": int(pick.group(2))})
+        self.assertTrue(r.json()["ok"], r.json())
+        self.assertIn('<option value="調査" selected>', self.frag("/frag/task-board"))
+        self.assertIn('<div class="empty">タスクがありません</div>', self.frag("/frag/task-board?status=done"))
 
     def test_changed_task_md_is_read_again(self):
         stamp = self.card_stamp(self.frag("/frag/task/2026-11-20-a"))
@@ -2583,102 +2606,36 @@ class TaskServerTest(ServerCase):
         self.assertTrue({"タスク", "共通の資料"} <= displays, displays)
 
 
-class NowServerTest(ServerCase):
-    """「あなたの番」の束（/frag/now・/api/status の now・/api/focus・/api/now-seen）。動いている会話は、
-    このテストのプロセス（os.getpid()）として書く。ps の表は偽物で、このプロセスを Terminal の中に置く。"""
-
-    PS = ("    1     0 ??       /sbin/launchd\n"
-          "  800     1 ??       /System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal\n"
-          "  801   800 ttys002  -zsh\n"
-          "{pid}   801 ttys002  claude\n")
-
-    tab = b"found\n"  # Terminal のスクリプトの答え（その会話のタブがあったか）
-
-    def runner(self, args, **kw):
-        self.calls.append(args)
-        proc = Proc(0)
-        proc.stdout = self.PS.format(pid=os.getpid()).encode("utf-8") if args[0] == "ps" else self.tab
-        proc.stderr = b""
-        return proc
+class LiveServerTest(ServerCase):
+    """今動いている会話の印（一覧と、画面が取り直しの目印にする /api/status の live_sig）。動いている会話は、この
+    テストのプロセス（os.getpid()）として書く。"""
 
     def live(self, status="idle", minutes_ago=5, **extra):
         at = int((time.time() - minutes_ago * 60) * 1000)
         self.fake.live(os.getpid(), S1, self.proj, status, statusUpdatedAt=at, entrypoint="cli", **extra)
-        return at
 
-    def test_status_counts_your_turn_and_changes_the_signature(self):
-        self.assertEqual(self.status()["now"]["turn"], 0)
-        empty = self.status()["now"]["sig"]
+    def test_the_signature_follows_the_states(self):
+        seen = [self.status()["live_sig"]]
         self.live("busy")
-        busy = self.status()["now"]
-        self.assertEqual(busy["turn"], 0)
-        self.assertNotEqual(busy["sig"], empty)
+        seen.append(self.status()["live_sig"])
         self.live("waiting", waitingFor="permission prompt")
-        self.assertEqual(self.status()["now"]["turn"], 1)
-        self.live("idle", minutes_ago=60 * 25)  # 1日より前に応答が終わった：開いたまま
-        self.assertEqual(self.status()["now"]["turn"], 0)
+        seen.append(self.status()["live_sig"])
+        self.live("idle")
+        seen.append(self.status()["live_sig"])
+        self.assertEqual(len(set(seen)), 4, seen)
+        self.live("idle", minutes_ago=3)  # 状態が同じなら変わらない
+        self.assertEqual(self.status()["live_sig"], seen[-1])
 
-    def test_fragment(self):
-        self.assertEqual(self.get("/frag/now", cookie=True).body, "")  # 動いている会話がない
-        at = self.live("idle")
-        body = self.get("/frag/now", cookie=True).body
-        self.assertIn("あなたの番 <em>1</em>", body)
-        self.assertIn('data-now="%s"' % S1, body)
-        self.assertIn('<span class="badge live turn">返事待ち</span>', body)
-        self.assertIn("引き継ぎ資料を作って", body)  # 台帳のセッションの題
-        self.assertIn('data-action="now-seen"', body)
-        self.assertIn('data-at="%d"' % at, body)
-        self.assertNotIn("data-session", body)  # 一覧の行を選ぶ処理に拾われない
-        self.assertEqual(self.get("/frag/now", cookie=False).status, 403)
-        # 一覧の印も状態になる
-        listed = self.get("/frag/list?days=all", cookie=True).body
-        self.assertIn('<span class="badge live turn">返事待ち</span>', listed)
+    def test_rows_carry_the_state(self):
+        self.live("idle")
+        self.assertIn('<span class="badge live turn">返事待ち</span>', self.get("/frag/list?days=all", cookie=True).body)
+        self.live("idle", minutes_ago=60 * 25)  # 1日より前に応答が終わった
+        self.assertIn('<span class="badge live">開いたまま</span>', self.get("/frag/list?days=all", cookie=True).body)
 
-    def test_focus(self):
-        r = self.action("/api/focus", {"session_id": S1})
-        self.assertEqual(r.json()["message"], "この会話は、もう動いていません")
-        at = self.live("idle")
-        # その会話のタブが見つからなければ、見たことにしない
-        self.tab = b"missing\n"
-        self.assertFalse(self.action("/api/focus", {"session_id": S1}).json()["ok"])
-        self.assertEqual(self.status()["now"]["turn"], 1)
-        self.tab = b"found\n"
-        self.calls.clear()
-        r = self.action("/api/focus", {"session_id": S1})
-        self.assertEqual(r.json(), {"ok": True, "needs_confirm": False, "message": "Terminal の窓を前に出しました"})
-        self.assertEqual([c[0] for c in self.calls], ["ps", "osascript"])
-        self.assertEqual(self.calls[-1][-1], "ttys002")
-        # 返事待ちの窓へ移ったら、見たことになる
-        self.assertEqual(self.status()["now"]["turn"], 0)
-        with self.db() as conn:
-            self.assertEqual(json.loads(conn.execute("SELECT value FROM meta WHERE key = 'now_seen'").fetchone()[0]),
-                             {S1: at})
-        self.assertEqual(self.post("/api/focus", {"session_id": S1}, cookie=True).status, 403)  # CSRF がない
-
-    def test_seen(self):
-        at = self.live("idle")
-        self.assertEqual(self.status()["now"]["turn"], 1)
-        r = self.action("/api/now-seen", {"session_id": S1, "at": at - 1000})  # 前の返事待ち
-        self.assertEqual(r.json(), {"ok": False, "needs_confirm": False, "message": server.SEEN_STALE})
-        self.assertEqual(self.status()["now"]["turn"], 1)
-        r = self.action("/api/now-seen", {"session_id": S1, "at": at})
-        self.assertEqual(r.json(), {"ok": True, "needs_confirm": False, "message": server.SEEN_SET})
-        self.assertEqual(self.status()["now"]["turn"], 0)
-        self.assertNotIn('data-action="now-seen"', self.get("/frag/now", cookie=True).body)
-        self.assertIn("開いたまま", self.get("/frag/now", cookie=True).body)
-        # 次に応答が終わったら、また数える
-        self.live("idle", minutes_ago=1)
-        self.assertEqual(self.status()["now"]["turn"], 1)
-        for bad in ({"session_id": S1}, {"session_id": S1, "at": "1"}, {"session_id": S1, "at": True}):
-            self.assertEqual(self.action("/api/now-seen", bad).status, 400, bad)
-        # 台帳がふさがっていて書けなければ、そう答える（「読めませんでした」の 503 にしない）
-        at = self.live("idle", minutes_ago=2)
-        with mock.patch.object(self.app, "mark_seen", side_effect=sqlite3.OperationalError("database is locked")):
-            r = self.action("/api/now-seen", {"session_id": S1, "at": at})
-        self.assertEqual(r.json(), {"ok": False, "needs_confirm": False, "message": server.SEEN_BUSY})
-        # 許可待ちは見たことにできない
-        at = self.live("waiting", waitingFor="permission prompt")
-        self.assertFalse(self.action("/api/now-seen", {"session_id": S1, "at": at}).json()["ok"])
+    def test_the_your_turn_band_is_gone(self):
+        self.assertEqual(self.get("/frag/now", cookie=True).status, 404)
+        for path in ("/api/focus", "/api/now-seen"):
+            self.assertEqual(self.action(path, {"session_id": S1, "at": 1}).status, 404)
 
 
 class IndexerThreadTest(ServerCase):

@@ -635,7 +635,7 @@ def _badges(r: SessionRow) -> str:
 
 
 def live_badge(label: str) -> str:
-    """動いている会話の印。あなたの番（許可待ち・答え待ち・返事待ち）は目立たせる。印がなければ「実行中」。"""
+    """動いている会話の印。本人を待っているもの（許可待ち・答え待ち・返事待ち）は目立たせる。印がなければ「実行中」。"""
     label = label or "実行中"
     return '<span class="%s">%s</span>' % ("badge live turn" if label in TURN_LABELS else "badge live", _e(label))
 

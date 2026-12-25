@@ -1,72 +1,80 @@
-"""タスクのボードの HTML の断片：段階ごとの列に、タスクを札で並べる（一覧と同じタスクを、一覧と同じ順で）。
+"""タスクのボードの HTML の断片：1つのタスクを1行にし、そのサブタスクを未着手・進行中・済みの3列に並べる
+（並べるタスクは一覧と同じ）。
 
-札は一覧の行と同じ .row[data-task] で、押すと右にカードを出す（画面の選び方・キー操作は一覧と同じ）。札を別の列へ
-ドラッグすると、段階のボタンと同じ経路（/api/task-stage）で task.md の stage の行を書く。そのために札は、台帳の
-task.md の更新時刻（repr）と大きさを持つ。文字はすべてエスケープする（目的とサブタスクの文はインラインの書式だけ）。
+行の左の .row[data-task] は一覧の行と同じ形で、押すとカードを出す（画面の選び方・キー操作は一覧と同じ）。
+サブタスクの札・入力欄・ボタンはカードのものと同じ形で、同じ経路（/api/task-subtask）で task.md に書く。そのために
+行（.brow）は、サブタスクを読んだときの task.md の更新時刻（repr）と大きさを持つ。段階の選択欄は、台帳の更新時刻と
+大きさを持ち、/api/task-stage に送る。文字はすべてエスケープする（目的とサブタスクの文はインラインの書式だけ）。
 """
 from typing import List
 
 from tsuzuki.render import fmt_local, render_inline
+from tsuzuki.subtasks import Subtask
 from tsuzuki.tasks import STAGES, stage_label
 from tsuzuki.taskviews import TaskRow
 from tsuzuki.ui_render import _attrs, _button, _e, _join, _n, live_badge
-from tsuzuki.ui_tasks import FROM_PR, STATUS_HEADS, _line2, _ticket_short, view_switch
+from tsuzuki.ui_tasks import (FROM_PR, STATUS_HEADS, SUB_COLUMNS, _line2, _ticket_short, sub_column, subtask_card,
+                              subtask_form, view_switch)
 
-BOARD_NOTE = "札を押すと右にカードが出ます。札を別の列へドラッグすると、段階を変えます（task.md の stage の行）"
-
-
-def board_stages(status: str) -> List[str]:
-    """ボードの列の段階：進行中と待ちなら「完了」を除く6つ、完了なら「完了」だけ、すべてなら7つ。"""
-    if status == "done":
-        return ["完了"]
-    return list(STAGES) if status == "all" else [s for s in STAGES if s != "完了"]
+BOARD_NOTE = ("サブタスクは、札をドラッグするか、札のボタンで動かします（task.md の「## サブタスク」に書きます）。"
+              "タスクの名前を押すと、カードが右に出ます")
 
 
 def frag_task_board(rows: List[TaskRow], *, status: str) -> str:
-    """上に件数と「一覧・ボード」の切り替えと「＋ 新しいタスク」、その下に段階ごとの列。列の中は、今のタスクを先に、
-    あとは rows の順（最後の動きの新しい順）。タスクのない列も、ドラッグの行き先として細く出す。"""
-    head = "%s %s件 ・ 段階ごと" % (STATUS_HEADS.get(status, STATUS_HEADS["open"]), _n(len(rows)))
-    out = ['<div class="listhead"><span>%s</span>%s%s</div>' % (
-        _e(head), view_switch(board=True), _button("＋ 新しいタスク", "btn", ("data-action", "new-task"))),
-        '<div class="listnote">%s</div>' % _e(BOARD_NOTE)]
-    stages = board_stages(status)
-    first = stages[0]
-    cols = []
-    for stage in stages:
-        # 段階が読めない行（台帳ではチケットにしてある）も、どれかの列に出す
-        members = [r for r in rows if r.stage == stage or (stage == first and r.stage not in stages)]
-        members.sort(key=lambda r: not r.current)  # 安定な並べ替え：今のタスクを先に
-        cards = "".join(_board_card(r) for r in members)
-        cols.append('<div%s><div class="ch">%s <em>%s</em></div>%s</div>' % (
-            _attrs(("class", "bcol" if members else "bcol empty"), ("data-stage", stage)),
-            _e(stage_label(stage)), _n(len(members)), cards))
-    out.append('<div class="board">%s</div>' % "".join(cols))
+    """上に件数と「一覧・ボード」の切り替えと「＋ 新しいタスク」と列の見出し、その下にタスクの行。今のタスクを先に、
+    あとは rows の順（最後の動きの新しい順）。"""
+    head = "%s %s件 ・ 最近動いた順" % (STATUS_HEADS.get(status, STATUS_HEADS["open"]), _n(len(rows)))
+    out = ['<div class="boardtop"><div class="listhead"><span>%s</span>%s%s</div>' % (
+        _e(head), view_switch(board=True), _button("＋ 新しいタスク", "btn", ("data-action", "new-task")))]
     if not rows:
-        out.append('<div class="empty">タスクがありません</div>')
+        out.append('</div><div class="empty">タスクがありません</div>')
+        return "".join(out)
+    out.append('<div class="bhead"><span>タスク</span>%s</div></div>' % "".join(
+        "<span>%s</span>" % label for _, label in SUB_COLUMNS))
+    out += [_board_row(r) for r in sorted(rows, key=lambda r: not r.current)]  # 安定な並べ替え
+    out.append('<div class="listnote">%s</div>' % _e(BOARD_NOTE))
     return "".join(out)
 
 
-def _board_card(r: TaskRow) -> str:
-    """タスクの札：題（今のタスクなら ★）、目的の最初の行、サブタスクの進み具合と進行中のサブタスク、2行目（次の
-    一手、待ちなら待っていること）、チケット・最後の動き・会話中の印。"""
-    cls = "row bcard" + (" cur" if r.current else "") + (" wait" if r.status == "waiting" else "")
-    pairs = [("class", cls), ("data-task", r.name), ("draggable", "true"), ("data-stage", r.stage),
-             ("data-mtime", repr(r.md_mtime)), ("data-size", r.md_size)]
-    if r.purpose:
-        pairs.append(("title", "目的：" + r.purpose))
+def _board_row(r: TaskRow) -> str:
+    cls = "brow" + (" cur" if r.current else "") + (" wait" if r.status == "waiting" else "")
+    purpose = '<div%s><span class="lab">目的</span>%s</div>' % (
+        _attrs(("class", "bp"), ("title", r.purpose)), render_inline(r.purpose)) if r.purpose else ""
+    cols = "".join(_column(r, state, label, sub_column(r.subtasks, state)) for state, label in SUB_COLUMNS)
+    return "<div%s>%s%s<div class=\"bcols\">%s</div></div>" % (
+        _attrs(("class", cls), ("data-task", r.name), ("data-mtime", repr(r.sub_mtime)), ("data-size", r.sub_size)),
+        _task_cell(r), purpose, cols)
+
+
+def _task_cell(r: TaskRow) -> str:
+    """行の左：題（今のタスクなら ★）、2行目（次の一手、待ちなら待っていること）、チケット・最後の動き・会話中の印。
+    その下に、段階の選択欄とサブタスクの進み具合。"""
     star = '<span class="star" title="今のタスク">★</span>' if r.current else ""
-    parts = ['<div class="t">%s%s</div>' % (star, _e(r.title))]
-    if r.purpose:
-        parts.append('<div class="bp">%s</div>' % render_inline(r.purpose))
-    if r.sub_total:
-        parts.append('<div class="bs"><progress class="subbar" value="%d" max="%d"></progress><span class="subp">%s'
-                     '</span></div>' % (r.sub_done, r.sub_total, _e("%s/%s" % (_n(r.sub_done), _n(r.sub_total)))))
-    if r.sub_now:
-        parts.append('<div class="bn">%s</div>' % render_inline("▶ " + r.sub_now))
-    parts.append(_line2(r))
-    meta = _join([_e(_ticket_short(r.ticket)) if r.ticket else "", _e(fmt_local(r.last_at)),
-                  _e(FROM_PR) if r.stage_from_pr else ""])
+    meta = _join([_e(_ticket_short(r.ticket)) if r.ticket else "", _e(r.place_label), _e(fmt_local(r.last_at))])
     if r.live:
         meta += live_badge(r.live_label)
-    parts.append('<div class="m">%s</div>' % meta)
-    return "<div%s>%s</div>" % (_attrs(*pairs), "".join(parts))
+    bar = ('<progress class="subbar" value="%d" max="%d"></progress><span class="subp">%s</span>' % (
+        r.sub_done, r.sub_total, _e("%s/%s" % (_n(r.sub_done), _n(r.sub_total))))) if r.sub_total else ""
+    return ('<div class="btask"><div%s><div class="t">%s%s</div>%s<div class="m">%s</div></div>'
+            '<div class="bst">%s%s</div></div>' % (
+                _attrs(("class", "row"), ("data-task", r.name)), star, _e(r.title), _line2(r), meta, _stage_pick(r), bar))
+
+
+def _stage_pick(r: TaskRow) -> str:
+    """段階の選択欄。data-stage は今の段階（書けなかったとき、画面が選択を戻す）。PR の記録から段階を出しているときは、
+    そう添える。"""
+    pairs = [("class", "stage-pick"), ("aria-label", "段階"), ("data-stage", r.stage),
+             ("data-mtime", repr(r.md_mtime)), ("data-size", r.md_size), ("title", FROM_PR if r.stage_from_pr else "段階を変える")]
+    options = "".join("<option%s>%s</option>" % (
+        _attrs(("value", stage)) + (" selected" if stage == r.stage else ""), _e(stage_label(stage))) for stage in STAGES)
+    return "<select%s>%s</select>" % (_attrs(*pairs), options)
+
+
+def _column(r: TaskRow, state: str, label: str, subs: List[Subtask]) -> str:
+    """1つの列。未着手の列の下に「＋ 足す」と入力欄（完了したタスクには出さない）。済みの列は、件数だけ見せて畳む。"""
+    cards = "".join(subtask_card(sub) for sub in subs)
+    if state == "done" and subs:
+        cards = '<details class="bdone"><summary>%s件</summary>%s</details>' % (_n(len(subs)), cards)
+    if state == "todo" and r.status != "done":
+        cards += subtask_form("足すサブタスク") + _button("＋ 足す", "more", ("data-action", "subtask-add"))
+    return '<div class="sub-col" data-state="%s"><div class="ch">%s</div>%s</div>' % (state, label, cards)

@@ -161,12 +161,6 @@ class ChecksTest(DoctorTestBase):
         (ext / "tsuzuki.json").write_text(json.dumps({"requests_dir": str(self.ledger / "vscode-requests")}))
         self.assertEqual((self.status()[name].status, self.status()[name].detail),
                          ("ok", "入っています（Visual Studio Code）"))
-        # /focus を知らない古い版：入れ直すよう知らせる（版を読めなければ、知らせない）
-        (ext / "package.json").write_text(json.dumps({"version": "0.1.2"}))
-        self.assertEqual(self.status()[name].status, "warn")
-        self.assertIn("古い版（0.1.2）", self.status()[name].detail)
-        (ext / "package.json").write_text(json.dumps({"version": "0.2.0"}))
-        self.assertEqual(self.status()[name].status, "ok")
         # 拡張が覚えている台帳の場所が、今の台帳と違う（台帳の場所を変えて、入れ直していない）
         (ext / "tsuzuki.json").write_text(json.dumps({"requests_dir": "/elsewhere/vscode-requests"}))
         self.assertEqual(self.status()[name].status, "warn")

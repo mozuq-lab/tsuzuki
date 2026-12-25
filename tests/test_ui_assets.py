@@ -27,9 +27,9 @@ ACTIONS = {"resume", "copy", "conversation", "card", "hit", "children", "forks",
            "fold", "read-more", "task-stage", "task-waiting", "task-settings", "copy-picked", "task-unlink", "task-conversation",
            "new-task", "task-open", "task-link", "task-trash", "task-file-trash", "doc-conversation", "doc-conversation-start", "task-copy-doc", "form-cancel", "ticket-url-edit",
            "tasks-root-edit", "tasks-readme", "task-prep", "open-task", "dir-toggle", "bundle-more", "task-pin",
-           "now-focus", "now-seen", "open-task-file", "find",
+           "open-task-file", "find",
            # タスクの一覧とボードの切り替え・今のタスク・サブタスク（上の帯の今のタスクのボタンも）
-           "task-board", "task-current", "current-task-open", "subtask-state", "subtask-add"}
+           "task-board", "panel-close", "task-current", "current-task-open", "subtask-state", "subtask-add"}
 # URL の # に残す状態の鍵（qdays・role・order は検索の期間・発言者・並び順。task と status はタスクの選択と状況）
 HASH_KEYS = ["v", "p", "s", "q", "i", "t", "c", "d", "k", "days", "h", "fk", "qdays", "role", "order", "task",
              "status", "cq", "f", "b"]
@@ -362,7 +362,8 @@ class UiAssetsTest(unittest.TestCase):
     def test_clicked_rows_are_kept_in_history(self):
         js = _asset("app.js")
         self.assertIn("selectRow(picked, true)", _function(js, "onClick"))
-        self.assertIn("selectRow(rows[next], false)", _function(js, "moveSelection"))
+        # ↑↓ は積まない。ただしボードでカードを開くときは積む（「←」で閉じられる）
+        self.assertIn("selectRow(rows[next], Boolean(state.b) && !state.task)", _function(js, "moveSelection"))
 
     def test_long_paths_do_not_scroll_the_panes_sideways(self):
         # パスのように切れ目のない文字は、どこででも折り返す（どのペインも横には動かない）
@@ -448,7 +449,7 @@ class UiAssetsTest(unittest.TestCase):
         self.assertIn("const updated = lastUpdate !== undefined && (data.last_update_at !== lastUpdate || indexing);",
                       poll)
         # 更新の途中は右のペインまでは取り直さない（終わったときに一度だけ追いつく）
-        self.assertIn("if (updated || moved) refresh(!indexing);", poll)
+        self.assertIn("if (updated || moved || refreshHeld) refresh(!indexing);", poll)
 
     def test_narrow_place_select_keeps_the_full_path(self):
         # 狭い窓の場所の選択肢も短い名前。左の列の名前の title（表示名）を、選択肢と選択の title に写す
@@ -535,9 +536,9 @@ class TaskViewAssetsTest(unittest.TestCase):
         # 段階と待ち：カードの data-mtime（repr の文字）を Number で送れば、サーバーの float にそのまま戻る
         js = _asset("app.js")
         write = _function(js, "writeTask")
-        for part in ('button.closest(".task-card")', "mtime: Number(card.dataset.mtime)",
-                     "size: Number(card.dataset.size)"):
+        for part in ("taskBox(button)", "mtime: Number(box.dataset.mtime)", "size: Number(box.dataset.size)"):
             self.assertIn(part, write)
+        self.assertIn('closest(".task-card, .brow")', _function(js, "taskBox"))
         self.assertIn('"task-stage": (button) => writeTask("/api/task-stage", button, '
                       '{ stage: button.dataset.stage }),', js)
         self.assertIn('"task-waiting": (button) => openWaitingForm(button)', js)
@@ -656,8 +657,8 @@ class TaskViewAssetsTest(unittest.TestCase):
         sync = _function(js, "syncSelects")
         self.assertIn('".place[data-place]:not([data-action])"', sync)
         self.assertIn('".place[data-status]"', sync)
-        # タスクのカードの外枠は、行の選択として扱わない
-        self.assertIn('"task-card"', _function(js, "onClick"))
+        # タスクのカードとボードの行の外枠は、行の選択として扱わない
+        self.assertIn('picked.matches(".card, .task-card, .brow")', _function(js, "onClick"))
 
     def test_task_stylesheet(self):
         css = _asset("app.css")
@@ -672,8 +673,10 @@ class TaskViewAssetsTest(unittest.TestCase):
         # ui_tasks の断片が使う class はすべて app.css に見た目がある（見本の A に合わせる）
         from tsuzuki.ui_board import frag_task_board
         from tsuzuki.ui_tasks import CardPrep, frag_new_task, frag_task_card, frag_task_filters, frag_task_list
+        from tsuzuki.subtasks import parse_subtasks
         from tests.test_ui_tasks import UiTasksTest, file_item, make_detail, make_row
-        rows = [make_row(live=True, pr_numbers=["24"], purpose="目的", sub_done=1, sub_total=2, sub_now="作る"),
+        subs = parse_subtasks("## サブタスク\n- [ ] 作る\n  - [x] 案\n- [/] 試す\n- [x] 調べる\n- [-] 見送る\n")
+        rows = [make_row(live=True, pr_numbers=["24"], purpose="目的", sub_done=1, sub_total=3, subtasks=subs),
                 make_row(name="b", status="waiting", ticket=None, current=True),
                 make_row(name="c", status="done", stage="完了")]
         detail = make_detail(stage="PR", stage_from_pr=True, after=("その後の要約", "2026-11-21T09:00:00Z"),
@@ -698,8 +701,8 @@ class TaskViewAssetsTest(unittest.TestCase):
         parser.feed("".join(fragments))
         classes = {c for _, attrs in parser.tags for c in (attrs.get("class") or "").split()}
         self.assertTrue({"task-card", "stp", "chip", "pick", "cp", "new-task", "prep", "prep-intro", "prep-item",
-                         "prep-name", "prep-what", "prep-btns", "viewsw", "vw", "board", "bcol", "bcard", "star", "bp",
-                         "bs", "bn", "subbar", "subp", "purpose", "subtasks", "subhead", "subtask-form", "sub-board",
+                         "prep-name", "prep-what", "prep-btns", "viewsw", "vw", "boardtop", "bhead", "brow", "btask",
+                         "bst", "stage-pick", "bcols", "bdone", "star", "bp", "subbar", "subp", "purpose", "subtasks", "subhead", "subtask-form", "sub-board",
                          "sub-col", "sub", "subs", "sx", "sdocs", "sdoc", "gone", "snotes", "sn", "mk", "sbtns", "steps-n",
                          "dropped", "cur"} <= classes)
         css = _asset("app.css")
@@ -707,27 +710,83 @@ class TaskViewAssetsTest(unittest.TestCase):
             self.assertRegex(css, r"\.%s(?![\w-])" % re.escape(cls), "app.css に .%s の見た目がない" % cls)
 
 
-    def test_script_moves_subtasks_and_board_cards(self):
+    def test_script_moves_subtasks_on_the_card_and_the_board(self):
         js = _asset("app.js")
         self.assertIn('"subtask-state": (button) => writeSubtask(button, button.dataset.state)', js)
         self.assertIn('op: "state", index: Number(sub.dataset.sub), text: sub.dataset.text || "", state: next',
                       _function(js, "subtaskFields"))
         self.assertIn('writeTask("/api/task-subtask"', _function(js, "writeSubtask"))
         add = _function(js, "addSubtask")
-        self.assertIn('postWrite("/api/task-subtask"', add)
-        self.assertIn('op: "add"', add)
-        self.assertIn("busyWriting()", add)
-        # ドラッグ：札は段階の列へ（ボタンと同じ /api/task-stage）、サブタスクは同じカードの状態の列へ。見た目は class だけ
-        drop = _function(js, "onDrop")
-        self.assertIn('sendTask("/api/task-stage", { task: card.dataset.task, stage: col.dataset.stage', drop)
-        self.assertIn('writeTask("/api/task-subtask", sub, subtaskFields(sub, col.dataset.state))', drop)
-        self.assertIn('col.closest(".task-card") === dragging.node.closest(".task-card")', _function(js, "dropTarget"))
+        for part in ('postWrite("/api/task-subtask"', 'op: "add"', "busyWriting()", "boardRow(task)"):
+            self.assertIn(part, add)
+        # ドラッグ：同じタスク（カードかボードの行）の状態の列へ。見た目は class だけ
+        self.assertIn('writeTask("/api/task-subtask", sub, subtaskFields(sub, col.dataset.state))', _function(js, "onDrop"))
+        self.assertIn("taskBox(col) === taskBox(dragging)", _function(js, "dropTarget"))
         for name in ("onDragStart", "onDragOver", "onDragLeave", "onDrop", "markDrop", "endDrag", "dropTarget"):
             body = _function(js, name)
             self.assertNotIn(".style", body, name)
             self.assertNotIn("innerHTML", body, name)
         for event in ("dragstart", "dragover", "dragleave", "drop", "dragend"):
             self.assertIn('document.addEventListener("%s", ' % event, js)
+        # ボードの段階の選択欄。書けなければ、選択を今の段階へ戻す
+        self.assertIn('classList.contains("stage-pick")) pickStage(target)', _function(js, "onChange"))
+        pick = _function(js, "pickStage")
+        self.assertIn('await sendTask("/api/task-stage", { task: row.dataset.task, stage: select.value, '
+                      "mtime: Number(select.dataset.mtime)", pick)
+        self.assertIn("if (select.isConnected) select.value = select.dataset.stage;", pick)
+
+    def test_board_uses_the_whole_width_and_lays_the_card_over_it(self):
+        js, css, html = _asset("app.js"), _asset("app.css"), _asset("index.html")
+        # 中央と右を合わせた幅。幅の設定・つまみ・「中央」の切り替えはなく、中央を隠していても出す
+        self.assertNotIn("board-width", css + js)
+        self.assertNotIn("boardWidth", js)
+        self.assertIn("grid-template-columns: var(--left-eff) minmax(0, 1fr)", _rule(css, "body.show-board #panes"))
+        self.assertIn("display: block", _rule(css, "body.show-board #pane-list"))
+        self.assertRegex(css, r'body\.show-board #toggle-list, body\.show-board \.col-handle\[data-col="list"\],\n'
+                              r'[^{]*\{ display: none; \}')
+        # カードは選んだときだけ重ねて出す。選ばずに開き、× と Esc で閉じる
+        self.assertIn("display: none", _rule(css, "body.show-board #pane-right"))
+        self.assertIn("position: absolute", _rule(css, "body.show-board.show-panel #pane-right"))
+        self.assertIn('showPanel(st.b === "1" && Boolean(st.task));', _function(js, "syncChrome"))
+        render = _function(js, "render")
+        self.assertLess(render.index("if (st.b) {"), render.index("selectableRows()[0]"))
+        self.assertIn('go(on ? Object.assign({ b: "1" }, NO_TASK) : { b: "" }, true)', _function(js, "switchBoard"))
+        self.assertIn('<button id="panel-close" type="button" data-action="panel-close" aria-label="カードを閉じる"', html)
+        key = _function(js, "onKey")
+        self.assertLess(key.index('active.matches("input, select, textarea")'), key.index("closePanel()"))
+        # 書いた直後の知らせが出ていても、Esc の1回で閉じる
+        self.assertIn('if (active !== document.body || !document.body.classList.contains("show-panel")) return;', key)
+        self.assertIn("if (state.b) showPanel(true);", _function(js, "openNewTask"))  # 新しいタスクの欄も重ねて出す
+
+    def test_board_keeps_what_you_were_doing_when_it_is_reloaded(self):
+        js = _asset("app.js")
+        load = js[js.index("function load(name, url, force, merge)"):js.index("function failPane")]
+        self.assertIn('const board = name === "list" && force ? boardState() : null;', load)
+        self.assertLess(load.index("boardState()"), load.index("pane.node.innerHTML = text"))
+        self.assertLess(load.index("pane.node.innerHTML = text"), load.index("restoreBoard(board)"))
+        self.assertLess(load.index("restoreBoard(board)"), load.index("box.scrollTop = keep"))
+        # 打っている途中（日本語の変換中も）とドラッグの途中は取り直しを見送り、次の確かめで取り直す
+        refresh = _function(js, "refresh")
+        self.assertLess(refresh.index("refreshHeld = boardBusy();"), refresh.index('load("list"'))
+        self.assertIn('active.matches(".brow .subtask-form input") && active.value', _function(js, "boardBusy"))
+
+    @unittest.skipIf(shutil.which("node") is None, "node がありません")
+    def test_board_rows_stay_in_place_when_reloaded(self):
+        # 並びは最近動いた順なので、サブタスクを動かした行は一番上に来る。取り直しでは前の並びのままにする
+        script = ("let rows = [];"
+                  "const parent = { insertBefore(row, end) { rows = rows.filter((r) => r !== row); rows.push(row); } };"
+                  "const make = (name) => ({ dataset: { task: name.replace('*', '') }, parentNode: parent, nextSibling: null,"
+                  " classList: { contains: () => name.endsWith('*') } });"
+                  "const ui = { list: { querySelectorAll: () => rows } };"
+                  "function keepBoardOrder(order) {\n%s\n}\n" % _function(_asset("app.js"), "keepBoardOrder") +
+                  "const run = (now, before) => { rows = now.map(make); keepBoardOrder(before);"
+                  " return rows.map((r) => r.dataset.task).join(''); };"
+                  "process.stdout.write(JSON.stringify([run(['c', 'a', 'b'], ['a', 'b', 'c']),"
+                  " run(['n', 'c', 'a'], ['a', 'b', 'c']), run(['c*', 'a', 'b'], ['a', 'b', 'c']), run([], ['a'])]));")
+        out = subprocess.run([shutil.which("node"), "-e", script], capture_output=True, text=True, timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        # 前の並びのまま・新しいタスクは上・今のタスクは一番上・空
+        self.assertEqual(json.loads(out.stdout), ["abc", "nac", "cab", ""])
 
     def test_script_shows_the_current_task_in_the_top_bar(self):
         js, html = _asset("app.js"), _asset("index.html")
@@ -905,7 +964,7 @@ class SmallFixesAssetsTest(unittest.TestCase):
         self.assertLess(load.index("foldStates()"), load.index("pane.node.innerHTML = text"))
         self.assertLess(load.index("pane.node.innerHTML = text"), load.index("restoreFolds(folds)"))
         self.assertLess(load.index("restoreFolds(folds)"), load.index("afterSwap[name]"))
-        script = ("const ui = { detail: { querySelectorAll: (q) => q === '.md details, details.purpose' ? globalThis.folds"
+        script = ("const ui = { detail: { querySelectorAll: (q) => q === '.md details' ? globalThis.folds"
                   " : [] } };"
                   "function foldStates() {\n%s\n}\nfunction restoreFolds(states) {\n%s\n}\n"
                   % (_function(js, "foldStates"), _function(js, "restoreFolds")) +
@@ -986,9 +1045,9 @@ class TabsAssetsTest(unittest.TestCase):
         load = js[js.index("function load(name, url, force, merge)"):js.index("function failPane")]
         keep = "const keep = force ? box.scrollTop : null;"
         self.assertIn(keep, load)
-        self.assertIn('const box = name === "list" || name === "now" ? ui.list : pane.node;', load)  # 中央は外の箱
+        self.assertIn('const box = name === "list" ? ui.list : pane.node;', load)  # 中央は外の箱
         self.assertLess(load.index(keep), load.index("pane.node.innerHTML = text"))
-        restore = "if (keep !== null) box.scrollTop = keep + shift;"
+        restore = "if (keep !== null) box.scrollTop = keep;"
         self.assertIn(restore, load)
         self.assertLess(load.index("restoreOpen()"), load.index(restore))
         self.assertLess(load.index(restore), load.index("afterSwap[name]"))
@@ -1118,50 +1177,20 @@ class TabsAssetsTest(unittest.TestCase):
         self.assertIn("next.task !== state.task", _function(js, "go"))
 
 
-class NowAssetsTest(unittest.TestCase):
-    """一覧の上の「あなたの番」の束と、開いているカード・資料の追随。"""
+class FollowAssetsTest(unittest.TestCase):
+    """動いている会話の印と、開いているカード・資料の追随。"""
 
-    def test_shell_has_the_now_box_above_the_list(self):
-        html = pkgutil.get_data("tsuzuki", "ui/index.html").decode()
-        self.assertIn('<section id="pane-list" aria-label="一覧"><div id="now" aria-label="動いている会話" hidden>'
-                      '</div><div id="list"></div></section>', html)
-        js = _asset("app.js")
-        self.assertIn('now: { node: ui.now, url: null, html: null, promise: null, abort: null },', js)
-        self.assertIn('list: { node: ui.listBox, url: null, html: null, promise: null, abort: null },', js)
-        css = _asset("app.css")
-        self.assertIn("body.docs #now, body.searching #now { display: none; }", css)  # 資料の表示と検索中は出さない
-        load = js[js.index("function load(name, url, force, merge)"):js.index("function failPane")]
-        self.assertIn("if (name === \"now\") ui.now.hidden = !text;", load)  # 動いている会話がなければ束ごと隠す
-        # 束の高さが変わっても、束より下を見ていれば一覧の同じ所に留まる
-        self.assertIn("keep > nowHeight ? ui.now.offsetHeight - nowHeight : 0", load)
+    def test_the_your_turn_band_is_gone(self):
+        html, js, css = _asset("index.html"), _asset("app.js"), _asset("app.css")
+        self.assertIn('<section id="pane-list" aria-label="一覧"><div id="list"></div></section>', html)
+        for gone in ("/frag/now", "/api/focus", "/api/now-seen", "tsuzukiBadge", "document.title"):
+            self.assertNotIn(gone, js)
+        self.assertNotRegex(css, r"#now\b|\.now-")
 
-    def test_now_rows_open_the_task_or_the_session(self):
-        js = _asset("app.js")
-        click = _function(js, "onClick")
-        # 束の行は一覧の行を選ぶ処理より先に拾う（束は一覧と同じ箱にある）
-        self.assertLess(click.index('target.closest(".now-row")'), click.index("ui.list.contains(picked)"))
-        body = _function(js, "openNow")
-        self.assertIn('if (state.v === "tasks" && isTaskName(task))', body)
-        self.assertIn("SESSION_ID.test(session)", body)
-        self.assertIn('"now-focus": (button) => focusSession(button)', js)
-        self.assertIn('act("/api/focus", { session_id: button.dataset.now })', _function(js, "focusSession"))
-        # 「見た」は書く操作なので、答えが遅ければ「待っています」と出す（postWrite）
-        self.assertIn('postWrite("/api/now-seen", { session_id: button.dataset.now, at: Number(button.dataset.at) })',
-                      _function(js, "markSeen"))
-
-    def test_status_drives_the_count_and_the_box(self):
-        js = _asset("app.js")
-        poll = _function(js, "pollStatus")
-        self.assertIn("showTurn(now.turn);", poll)
-        self.assertIn("const moved = lastNowSig !== undefined && now.sig !== lastNowSig;", poll)
-        turn = _function(js, "showTurn")
-        self.assertIn('document.title = count ? "(" + count + ") Tsuzuki" : "Tsuzuki";', turn)
-        self.assertIn("window.webkit.messageHandlers.tsuzukiBadge.postMessage(String(count));", turn)
-        self.assertIn('load("now", NOW_URL, true);', _function(js, "refresh"))
-        # 時刻の文の書き方はサーバー（ui_now.since_text）と同じ
-        since = _function(js, "sinceText")
-        for part in ('"1分以内"', '"分前から"', '"時間前から"', '"日前から"'):
-            self.assertIn(part, since)
+    def test_a_changed_state_reloads_the_list(self):
+        poll = _function(_asset("app.js"), "pollStatus")
+        self.assertIn("const moved = lastLiveSig !== undefined && data.live_sig !== lastLiveSig;", poll)
+        self.assertIn("lastLiveSig = data.live_sig;", poll)
 
     def test_follow_skips_conversations_forms_and_selection(self):
         js = _asset("app.js")
@@ -1175,7 +1204,6 @@ class NowAssetsTest(unittest.TestCase):
         self.assertIn('await load("detail", url, true, url.startsWith("/frag/doc/") ? followDocument : null);', body)
         self.assertIn("picked.has(box.dataset.copy)", body)  # チェックは付け直す
         self.assertIn("if (follow) followDetail(st);", _function(js, "refresh"))
-        self.assertIn("showTurn(0);", _function(js, "pollStatus"))  # つながらなければ数を消す
 
     @unittest.skipIf(shutil.which("node") is None, "node がありません")
     def test_document_link_rows_are_the_only_part_ignored(self):
@@ -1316,21 +1344,19 @@ class LayoutAssetsTest(unittest.TestCase):
                            % (_function(js, "cleanLayout"), _function(js, "nextScale"))) + (
             "const cases = [null, 'x', [], {leftWidth: 99, listWidth: 9999, hideLeft: 'true', hideList: true,"
             " textScale: 1.2, extra: 1}, {leftWidth: 300.6, textScale: 1.3}, {leftWidth: NaN, listWidth: '300'},"
-            " {boardWidth: 99}, {boardWidth: 99999}, {boardWidth: 1000.4}];"
+            " {boardWidth: 1000}];"
             "const steps = [[1, 'up'], [1.5, 'up'], [0.9, 'down'], [1.35, 'reset'], [1.1, 'x'], [1.2, 'down']];"
             "process.stdout.write(JSON.stringify([cases.map(cleanLayout), steps.map(([s, t]) => nextScale(s, t))]));")
         out = subprocess.run([shutil.which("node"), "-e", script], capture_output=True, text=True, timeout=30)
         self.assertEqual(out.returncode, 0, out.stderr)
-        base = {"leftWidth": 215, "listWidth": 375, "boardWidth": 760, "hideLeft": False, "hideList": False,
-                "textScale": 1}
+        base = {"leftWidth": 215, "listWidth": 375, "hideLeft": False, "hideList": False, "textScale": 1}
         cleaned, steps = json.loads(out.stdout)
         self.assertEqual(cleaned[:3], [base, base, base])
-        self.assertEqual(cleaned[3], {"leftWidth": 160, "listWidth": 720, "boardWidth": 760, "hideLeft": False,
-                                      "hideList": True, "textScale": 1.2})
+        self.assertEqual(cleaned[3], {"leftWidth": 160, "listWidth": 720, "hideLeft": False, "hideList": True,
+                                      "textScale": 1.2})
         self.assertEqual(cleaned[4], dict(base, leftWidth=301))
         self.assertEqual(cleaned[5], base)  # 数でない幅は既定
-        # ボードの幅（中央の列。一覧の幅とは別に覚える）
-        self.assertEqual([c["boardWidth"] for c in cleaned[6:]], [360, 2400, 1000])
+        self.assertEqual(cleaned[6], base)  # 前の版で覚えたボードの幅は捨てる
         self.assertEqual(steps, [1.1, 1.5, 0.9, 1, 1.1, 1.1])
 
     def test_every_font_size_follows_the_text_scale(self):
@@ -1422,7 +1448,8 @@ class ColumnsAssetsTest(unittest.TestCase):
         self.assertNotIn("setReading", js)
         self.assertNotIn("reading", _function(js, "setupDetail"))
         # 中央を隠している間は、見えない一覧の選択を動かさない
-        self.assertIn("layout.hideList", _function(js, "moveSelection"))
+        self.assertIn("if (!listShown()) return;", _function(js, "moveSelection"))
+        self.assertIn("!layout.hideList || Boolean(state.b)", _function(js, "listShown"))
         self.assertIn("layout.hideList", _function(js, "openSelectedConversation"))
 
     @unittest.skipIf(shutil.which("node") is None, "node がありません")

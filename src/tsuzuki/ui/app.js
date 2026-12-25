@@ -7,14 +7,14 @@
 // qdays・role・order は検索の期間・発言者・並び順（一覧の期間 days とは別。検索の既定は、すべて・新しい順）。
 // task と status はタスクの表示の、選んだタスク（フォルダー名）と状況の絞り込み（t は会話のターンに使っている）。
 // f はタスクの表示で開いた作業用のファイル（タスクのフォルダーからの相対パス）。fk は「分岐元も並べる」。
-// b はタスクの表示の中央を、段階ごとの列（ボード）で出すか（"1"）
+// b はタスクの表示を、1タスク1行でサブタスクを3列に並べるボードで出すか（"1"）
 const HASH_KEYS = ["v", "p", "s", "q", "i", "t", "c", "d", "k", "days", "h", "fk", "qdays", "role", "order", "task",
   "status", "cq", "f", "b"];
 const VIEWS = ["tasks", "sessions", "docs"];
 const STATUSES = ["", "done", "all"]; // 状況の絞り込み。"" は進行中と待ち（既定）
 const NO_PLACE = "0"; // タスクの表示の「場所なし」（台帳の場所の ID は 1 から）
 const NEW_TASK_URL = "/frag/new-task";
-const NOW_URL = "/frag/now"; // 一覧の上の、動いている会話の束
+const NO_TASK = { task: "", d: "", s: "", c: "", t: "", cq: "", f: "" }; // タスクを選んでいない状態（ボードのカードを閉じる）
 // 追随で取り直す右のペイン：タスクのカード・状況カード・資料・作業用のファイル（場所の概要は、開いた一覧が
 // 閉じるので取り直さない）
 const FOLLOW_PREFIXES = ["/frag/task/", "/frag/card/", "/frag/doc/", "/frag/task-file/"];
@@ -110,11 +110,10 @@ else darkQuery.addListener(applyTheme);
 // 読み書きは try の中（使えなくても、この画面の間は効く）。読んだ値も cleanLayout で確かめる。
 // アプリ（Tsuzuki.app）は起動のたびにポートが変わり localStorage が引き継がれないので、表示と同じく、変えた値をアプリにも送る
 // 見た目は CSS の変数（CSSOM の setProperty。style 属性は CSP で止まる）と body の class で変える。
-// 中央の幅は、一覧（listWidth）とボード（boardWidth。段階の列が並ぶので広い）で別に覚える
+// ボードは中央と右を合わせた幅を使うので、中央の幅と「中央」の切り替えは効かない
 const LAYOUT_KEY = "tsuzuki-layout";
-const LAYOUT_DEFAULT = { leftWidth: 215, listWidth: 375, boardWidth: 760, hideLeft: false, hideList: false,
-  textScale: 1 };
-const LAYOUT_RANGES = { leftWidth: [160, 420], listWidth: [240, 720], boardWidth: [360, 2400] };
+const LAYOUT_DEFAULT = { leftWidth: 215, listWidth: 375, hideLeft: false, hideList: false, textScale: 1 };
+const LAYOUT_RANGES = { leftWidth: [160, 420], listWidth: [240, 720] };
 const TEXT_SCALES = [0.9, 1, 1.1, 1.2, 1.35, 1.5];
 let layout = LAYOUT_DEFAULT;
 try {
@@ -123,7 +122,7 @@ try {
   layout = cleanLayout(null);
 }
 
-// 並びの値を確かめる：6つのキーだけを持つ物にする。幅は整数に丸めて範囲に収め、真偽は true のときだけ真、
+// 並びの値を確かめる：5つのキーだけを持つ物にする。幅は整数に丸めて範囲に収め、真偽は true のときだけ真、
 // 文字の大きさは段のどれかでなければ 1。物でない値や数でない幅は既定
 function cleanLayout(value) {
   const given = value && typeof value === "object" && !Array.isArray(value) ? value : {};
@@ -153,7 +152,6 @@ function nextScale(scale, step) {
 function applyLayout() {
   document.documentElement.style.setProperty("--left-width", layout.leftWidth + "px");
   document.documentElement.style.setProperty("--list-width", layout.listWidth + "px");
-  document.documentElement.style.setProperty("--board-width", layout.boardWidth + "px");
   document.documentElement.style.setProperty("--text-scale", String(layout.textScale));
   document.body.classList.toggle("hide-left", layout.hideLeft);
   document.body.classList.toggle("hide-list", layout.hideList);
@@ -227,7 +225,7 @@ function onColumnPointerDown(event) {
 
 function onColumnPointerMove(event) {
   if (!columnDrag) return;
-  const key = columnDrag.name === "left" ? "leftWidth" : listWidthKey();
+  const key = columnDrag.name === "left" ? "leftWidth" : "listWidth";
   layout = cleanLayout(Object.assign({}, layout, { [key]: columnWidth(columnDrag.name, event.clientX) }));
   applyLayout();
 }
@@ -244,13 +242,8 @@ function onColumnPointerUp() {
 function onColumnDoubleClick(event) {
   const handle = event.target.closest && event.target.closest(".col-handle");
   if (!handle) return;
-  const key = handle.dataset.col === "left" ? "leftWidth" : listWidthKey();
+  const key = handle.dataset.col === "left" ? "leftWidth" : "listWidth";
   setLayout({ [key]: LAYOUT_DEFAULT[key] });
-}
-
-// 中央の幅の鍵：ボードを出しているときはボードの幅、ほかは一覧の幅
-function listWidthKey() {
-  return document.body.classList.contains("show-board") ? "boardWidth" : "listWidth";
 }
 
 // ポインターの位置からの幅：左は3つのペインの左の端から、中央は中央のペインの左の端から（範囲は cleanLayout）
@@ -277,8 +270,7 @@ const ui = {
   paneLeft: byId("pane-left"),
   left: byId("left"),
   panes: byId("panes"),
-  list: byId("pane-list"), // 中央の列（スクロールする箱）。中に束（now）と一覧（listBox）がある
-  now: byId("now"),
+  list: byId("pane-list"), // 中央の列（スクロールする箱）。中に一覧（listBox）がある
   listBox: byId("list"),
   detail: byId("pane-detail"),
   toast: byId("toast"),
@@ -308,7 +300,6 @@ const ui = {
 // 各ペインに入っている断片。url が同じなら取り直さない（取りに行っている途中なら、その結果を待つ）
 const panes = {
   left: { node: ui.left, url: null, html: null, promise: null, abort: null },
-  now: { node: ui.now, url: null, html: null, promise: null, abort: null },
   list: { node: ui.listBox, url: null, html: null, promise: null, abort: null },
   detail: { node: ui.detail, url: null, html: null, promise: null, abort: null },
 };
@@ -320,8 +311,8 @@ let renderCount = 0; // 新しい描画が始まったら、古い描画の続�
 let searchTimer = 0;
 let toastTimer = 0;
 let lastUpdate; // /api/status の last_update_at（変わったら一覧を取り直す）
-let lastNowSig; // /api/status の now.sig（動いている会話の状態が変わったら、束と一覧を取り直す）
-let shownTurn = -1; // アプリに送った「あなたの番」の数
+let lastLiveSig; // /api/status の live_sig（動いている会話の状態が変わったら、一覧の印を取り直す）
+let refreshHeld = false; // 入力やドラッグの途中で見送った取り直しがある（次の確かめで取り直す）
 let lastStatus = null;
 let marks = []; // 会話の止まる所：一致したターンの <mark>（印のないターンは、そのターンの最初の要素）
 let markIndex = -1;
@@ -515,10 +506,13 @@ async function render() {
   await load("list", listUrl(st));
   if (count !== renderCount) return;
   markSelection("changed");
-  load("now", NOW_URL);
   load("left", leftUrl(st)).then(syncSelects);
   const url = detailUrl(st);
   if (url === null) {
+    if (st.b) {
+      clearDetail(); // ボードは、選ばずに開く（カードは押したときだけ重ねて出す）
+      return;
+    }
     // 一覧の最初の行を選ぶ。選んでも状態が変わらないなら選ばない（同じ描画をくり返して画面が止まるため）
     const row = selectableRows()[0];
     const changes = row ? rowChanges(row) : null;
@@ -533,6 +527,7 @@ function syncChrome(st) {
   document.body.classList.toggle("docs", st.v === "docs");
   document.body.classList.toggle("tasks", st.v === "tasks");
   document.body.classList.toggle("show-board", st.b === "1");
+  showPanel(st.b === "1" && Boolean(st.task));
   document.body.classList.toggle("searching", Boolean(st.q));
   for (const button of document.querySelectorAll("[data-view]")) {
     if (button.dataset.view === st.v) button.setAttribute("aria-current", "page");
@@ -578,7 +573,7 @@ function searchParams(st) {
 }
 
 // タスクの一覧には選んだタスクを送らない（行を選ぶたびに一覧を取り直さない。印は markSelection が付ける）。
-// ボードも同じタスクを、段階ごとの列に並べる
+// ボードも同じタスクを並べる
 function listUrl(st) {
   if (st.v === "tasks") return (st.b ? "/frag/task-board" : "/frag/tasks") + query({ status: st.status, place: st.p });
   if (st.v === "docs") return "/frag/docs" + query({ kind: st.k, place: st.p, q: st.q });
@@ -643,30 +638,25 @@ function load(name, url, force, merge) {
       // 取り直しの入れ替えで、左の列の入力欄（開いているもの）の入力を消さない。閉じたあとの取り直しで追いつく
       if (force && name === "left" && pane.node.querySelector("form:not([hidden])")) return true;
       const prepOpen = name === "detail" && force && pane.node.querySelector("details.prep[open]") !== null;
-      const nowOpen = name === "now" && pane.node.querySelector("details.now-open[open]") !== null;
+      const board = name === "list" && force ? boardState() : null; // ボードの開いている入力欄と「済み」
       const folds = name === "detail" && force ? foldStates() : null; // Markdown の折りたたみの開け閉め
       // 会話の中を探した結果の入れ替えなら、打っている途中の欄を戻す（戻る・進むなどでは戻さない）
       const typing = name === "detail" && url === convSearchUrl ? conversationBoxState() : null;
       if (name === "detail") convSearchUrl = "";
       // 取り直しの入れ替え（印を付けたあとなど）では、見ていた所に留まる。WebKit（アプリ）は innerHTML を
       // 入れ替えると箱のスクロールを 0 に戻すので、前の位置を覚えて、高さをそろえた後に戻す
-      const box = name === "list" || name === "now" ? ui.list : pane.node; // 中央の列は外の箱が動く
+      const box = name === "list" ? ui.list : pane.node; // 中央の列は外の箱が動く
       const keep = force ? box.scrollTop : null;
-      const nowHeight = name === "now" ? ui.now.offsetHeight : 0;
       pane.html = text;
       pane.node.innerHTML = text; // 断片はサーバーがエスケープ済み
       if (typing) restoreConversationBox(typing);
       const prep = prepOpen ? pane.node.querySelector("details.prep") : null;
       if (prep) prep.open = true; // 開いていた「Claude で使う準備」は、取り直しの入れ替えでも開いたままにする
-      const folded = nowOpen ? pane.node.querySelector("details.now-open") : null;
-      if (folded) folded.open = true; // 束の「開いたまま」も、開いていれば開いたまま
+      if (board) restoreBoard(board);
       // タスクのカードの開いていたフォルダーを開き直す（見ていた所へ戻す afterSwap の前に、高さをそろえる）
       if (name === "detail") restoreOpen();
       if (folds) restoreFolds(folds);
-      if (name === "now") ui.now.hidden = !text; // 動いている会話がなければ、束ごと出さない
-      // 束より下を見ていれば、束の高さが変わった分だけ動かして、一覧の同じ所に留まる
-      const shift = name === "now" && keep !== null && keep > nowHeight ? ui.now.offsetHeight - nowHeight : 0;
-      if (keep !== null) box.scrollTop = keep + shift;
+      if (keep !== null) box.scrollTop = keep;
       afterSwap[name](Boolean(force));
       // 中を探す欄が開いていれば、入れ替えた中身を探し直す（取り直しなら今の一致の番号とスクロールを保つ）
       if (name === "detail" && !ui.find.hidden) runFind(Boolean(force));
@@ -686,10 +676,6 @@ function failPane(name, message) {
   pane.url = null; // 次の描画で取り直す
   pane.html = null;
   pane.node.textContent = "";
-  if (name === "now") {
-    pane.node.hidden = true; // 束は読めなければ出さない（次の状態の確かめで取り直す）
-    return;
-  }
   pane.node.append(element("div", "empty", message));
   if (name === "detail") {
     setupDetail();
@@ -715,9 +701,6 @@ const afterSwap = {
   },
   left() {
     syncSelects();
-  },
-  now() {
-    refreshSince();
   },
   detail(refreshed) {
     if (!refreshed) ui.detail.scrollTop = 0; // 取り直したとき（タスクに書いたあと）は、見ていた所に留まる
@@ -795,8 +778,13 @@ function selectRow(row, push) {
   if (changes) go(changes, push);
 }
 
+// 一覧が見えているか（ボードは「中央」で隠さない）
+function listShown() {
+  return !layout.hideList || Boolean(state.b);
+}
+
 function moveSelection(step) {
-  if (layout.hideList) return; // 隠した一覧の選択は動かさない
+  if (!listShown()) return; // 隠した一覧の選択は動かさない
   const rows = selectableRows();
   if (!rows.length) return;
   const current = ui.list.querySelector(".row.on");
@@ -804,7 +792,7 @@ function moveSelection(step) {
   const next = index < 0 ? (step > 0 ? 0 : rows.length - 1) : Math.min(Math.max(index + step, 0), rows.length - 1);
   if (rows[next] === current) return;
   rows[next].scrollIntoView({ block: "nearest" });
-  selectRow(rows[next], false);
+  selectRow(rows[next], Boolean(state.b) && !state.task); // ボードでカードを開くときは積む（「←」で閉じる）
 }
 
 // タブ
@@ -1235,16 +1223,14 @@ const ACTIONS = {
   "doc-conversation": (button) => toggleDocConversation(button),
   "doc-conversation-start": (button) => startDocConversation(button),
   "dir-toggle": (row) => toggleDir(row),
-  "task-board": (button) => go({ b: button.dataset.board }, true),
+  "task-board": (button) => switchBoard(button.dataset.board === "1"),
+  "panel-close": () => closePanel(),
   "task-current": (button) => setCurrentTask(button),
   "current-task-open": (button) => openCurrentTask(button.dataset.task),
   "subtask-state": (button) => writeSubtask(button, button.dataset.state),
   "subtask-add": (button) => openSubtaskForm(button),
   "bundle-more": (button) => toggleMore(button),
   "new-task": () => openNewTask(),
-  // 一覧の上の束
-  "now-focus": (button) => focusSession(button),
-  "now-seen": (button) => markSeen(button),
   // セッションのカードと検索・資料の行から
   "task-open": (button) => openTask(button.dataset.task),
   "task-link": (button) => linkToTask(button),
@@ -1277,15 +1263,10 @@ function onClick(event) {
     switchView(view.dataset.view);
     return;
   }
-  const nowRow = target.closest(".now-row");
-  if (nowRow) {
-    openNow(nowRow);
-    return;
-  }
   const picked = target.closest("[data-session], [data-doc], [data-file], [data-place], [data-kind], [data-status], "
     + "[data-task]");
-  // 状況カードとタスクのカードの外枠は選ばない（カードの中の選ぶ欄を押したときなど）
-  if (!picked || picked.classList.contains("card") || picked.classList.contains("task-card")) return;
+  // 状況カードとタスクのカードとボードの行の外枠は選ばない（中の選ぶ欄や、サブタスクの札を押したときなど）
+  if (!picked || picked.matches(".card, .task-card, .brow")) return;
   if (ui.paneLeft.contains(picked)) {
     if ("kind" in picked.dataset) go({ k: picked.dataset.kind, d: "" }, true);
     else if ("status" in picked.dataset) chooseStatus(picked.dataset.status);
@@ -1295,32 +1276,6 @@ function onClick(event) {
   } else if (ui.detail.contains(picked)) {
     openFromDetail(picked);
   }
-}
-
-// 束の行：タスクの表示でタスクに結び付いた会話ならそのタスクのカード、ほかはセッションの表示の状況カード
-function openNow(row) {
-  const session = row.dataset.now || "";
-  if (!SESSION_ID.test(session)) return;
-  const task = row.dataset.nowTask || "";
-  if (state.v === "tasks" && isTaskName(task)) {
-    openTask(task);
-    return;
-  }
-  go({ v: "sessions", s: session, p: "", q: "", d: "", c: "", t: "", cq: "", i: "" }, true);
-}
-
-// 「窓へ移る」：その会話の窓を前に出す（返事待ちなら、サーバーが見たことにする）
-async function focusSession(button) {
-  const answer = await act("/api/focus", { session_id: button.dataset.now });
-  if (answer) pollStatus();
-}
-
-// 「見た」：返事待ちを、あなたの番から外す（次に応答が終わったら、また数える）
-async function markSeen(button) {
-  const answer = await postWrite("/api/now-seen", { session_id: button.dataset.now, at: Number(button.dataset.at) });
-  if (!answer) return;
-  if (answer.message) toast(answer.message);
-  pollStatus();
 }
 
 // 右のペインの中のつながり・時系列・子・資料の行から移る（戻る操作で戻れる）
@@ -1460,10 +1415,12 @@ async function toggleRows(button, boxId, base) {
   refindIfOpen();
 }
 
-// タスクのカードの「前の版との違い」で版を選んだら、その版と前の版との違いに入れ替える
+// タスクのカードの「前の版との違い」で版を選んだら、その版と前の版との違いに入れ替える。ボードの行の段階を選んだら書く
 function onChange(event) {
   const target = event.target;
-  if (target instanceof HTMLSelectElement && target.classList.contains("md-version")) showVersionDiff(target);
+  if (!(target instanceof HTMLSelectElement)) return;
+  if (target.classList.contains("md-version")) showVersionDiff(target);
+  else if (target.classList.contains("stage-pick")) pickStage(target);
 }
 
 async function showVersionDiff(select) {
@@ -1950,16 +1907,30 @@ async function defaultResume() {
   copyText(button.dataset.copy);
 }
 
-// タスクの操作。カードの外枠の data-task がどのタスクかを示す
+// タスクの操作。カードの外枠か、ボードの行の data-task がどのタスクかを示す
+
+// 書く相手のタスク：カードの外枠か、ボードの行（どちらも data-task・data-mtime・data-size を持つ）
+function taskBox(node) {
+  return node.closest(".task-card, .brow");
+}
 
 // 段階と待ち（task.md の stage・waiting の行）。カードを出したときの task.md の更新時刻と大きさを送る。
 // data-mtime はサーバーが repr で書いた数なので、Number で読めば同じ float に戻る（その後に task.md が
 // 書き換わっていれば、サーバーは書かずに知らせる）
 function writeTask(path, button, fields) {
-  const card = button.closest(".task-card");
-  if (!card) return;
-  sendTask(path, Object.assign({ task: card.dataset.task, mtime: Number(card.dataset.mtime),
-    size: Number(card.dataset.size) }, fields));
+  const box = taskBox(button);
+  if (!box) return;
+  sendTask(path, Object.assign({ task: box.dataset.task, mtime: Number(box.dataset.mtime),
+    size: Number(box.dataset.size) }, fields));
+}
+
+// ボードの行の段階の選択欄：選んだ段階を書く。書けたら行ごと入れ替わる。書けなくて行がそのままなら、選択を戻す
+async function pickStage(select) {
+  const row = select.closest(".brow");
+  if (!row) return;
+  await sendTask("/api/task-stage", { task: row.dataset.task, stage: select.value, mtime: Number(select.dataset.mtime),
+    size: Number(select.dataset.size) });
+  if (select.isConnected) select.value = select.dataset.stage;
 }
 
 // 「待ちにする」「待ちを解く」：待っていることの入力欄を出す（送るのは入力欄の「待ちにする」「待ちを解く」）
@@ -2196,7 +2167,7 @@ function pinDoc(button) {
   sendTask("/api/task-pin", { task: card.dataset.task, path: button.dataset.path, pin: button.dataset.pin === "true" });
 }
 
-// サブタスク（task.md の「## サブタスク」の行）。カードの .sub は、何番目のサブタスクか（data-sub）と、その行の文
+// サブタスク（task.md の「## サブタスク」の行）。カードとボードの .sub は、何番目のサブタスクか（data-sub）と、その行の文
 // （data-text）を持つ。サーバーは、その番号の行の文が同じときだけ箱の印を書き換える（ほかで書き換わっていれば断る）
 function subtaskFields(sub, next) {
   return { op: "state", index: Number(sub.dataset.sub), text: sub.dataset.text || "", state: next };
@@ -2210,39 +2181,118 @@ function writeSubtask(button, next) {
 
 // 「＋ 足す」：サブタスクの入力欄を出して、入力に移る
 function openSubtaskForm(button) {
-  const card = button.closest(".task-card");
-  const form = card ? card.querySelector(".subtask-form") : null;
+  const box = taskBox(button);
+  const form = box ? box.querySelector(".subtask-form") : null;
   if (!form) return;
   form.hidden = false;
   const input = form.elements.text;
   if (input) input.focus();
 }
 
-// サブタスクの入力欄の「足す」：節の末尾に1行足す。カードを取り直したあとも、続けて足せるよう欄を開き直す
+// サブタスクの入力欄の「足す」：節の末尾に1行足す。カードかボードを取り直したあとも、続けて足せるよう欄を開き直す
 // （書けなかったときは、打った文を戻す）
 async function addSubtask(form) {
-  const card = form.closest(".task-card");
+  const box = taskBox(form);
   const input = form.elements.text;
-  if (!card || !input || busyWriting()) return;
-  const task = card.dataset.task;
+  if (!box || !input || busyWriting()) return;
+  const task = box.dataset.task;
   const text = input.value;
   writing = true;
   let answer;
   try {
-    answer = await postWrite("/api/task-subtask", { task: task, mtime: Number(card.dataset.mtime),
-      size: Number(card.dataset.size), op: "add", text: text });
+    answer = await postWrite("/api/task-subtask", { task: task, mtime: Number(box.dataset.mtime),
+      size: Number(box.dataset.size), op: "add", text: text });
   } finally {
     writing = false;
   }
   if (!answer) return;
   toast(answer.message);
+  if (answer.ok) input.value = ""; // ボードの取り直しは、打った文を保つ
   await reloadTasks();
-  const shown = ui.detail.querySelector(".task-card");
+  const shown = box.classList.contains("brow") ? boardRow(task) : ui.detail.querySelector(".task-card");
   const next = shown && shown.dataset.task === task ? shown.querySelector(".subtask-form") : null;
   if (!next) return;
   next.hidden = false;
   if (!answer.ok && next.elements.text) next.elements.text.value = text;
   if (next.elements.text) next.elements.text.focus();
+}
+
+// ボードの、そのタスクの行（なければ null）
+function boardRow(task) {
+  return Array.from(ui.list.querySelectorAll(".brow")).find((row) => row.dataset.task === task) || null;
+}
+
+// ボードの取り直しの入れ替えの前に、行の並びと、行ごとに、開いている入力欄（打った文と入力の位置）・開いた「済み」・
+// 段階の選択欄にいるかを覚え、後で戻す（restoreBoard）
+function boardState() {
+  const active = document.activeElement;
+  const rows = Array.from(ui.list.querySelectorAll(".brow"), (row) => {
+    const form = row.querySelector(".subtask-form:not([hidden])");
+    const input = form ? form.elements.text : null;
+    return { task: row.dataset.task, text: input ? input.value : null,
+      caret: input && input === active ? [input.selectionStart, input.selectionEnd] : null,
+      done: row.querySelector("details.bdone[open]") !== null, stage: row.querySelector(".stage-pick") === active };
+  });
+  return { order: rows.map((kept) => kept.task),
+    rows: rows.filter((kept) => kept.text !== null || kept.done || kept.stage) };
+}
+
+function restoreBoard(state) {
+  keepBoardOrder(state.order);
+  for (const kept of state.rows) {
+    const row = boardRow(kept.task);
+    if (!row) continue;
+    const done = row.querySelector("details.bdone");
+    if (done && kept.done) done.open = true;
+    const form = row.querySelector(".subtask-form");
+    if (form && kept.text !== null) {
+      form.hidden = false;
+      form.elements.text.value = kept.text;
+      if (kept.caret) {
+        form.elements.text.focus({ preventScroll: true });
+        form.elements.text.setSelectionRange(kept.caret[0], kept.caret[1]);
+      }
+    }
+    if (kept.stage) row.querySelector(".stage-pick").focus({ preventScroll: true });
+  }
+}
+
+// 並びは最近動いた順なので、サブタスクを動かすとその行が一番上へ移る。操作している行が動かないよう、取り直しでは前の
+// 並びのままにする（今のタスクと、前になかった行は上に出す）。開き直すか絞り込みを変えると、最近動いた順に戻る
+function keepBoardOrder(order) {
+  const rows = Array.from(ui.list.querySelectorAll(".brow"));
+  const place = (row) => (row.classList.contains("cur") ? -2 : order.indexOf(row.dataset.task));
+  const sorted = rows.slice().sort((a, b) => place(a) - place(b));
+  if (!rows.length || sorted.every((row, i) => row === rows[i])) return;
+  const end = rows[rows.length - 1].nextSibling;
+  for (const row of sorted) rows[0].parentNode.insertBefore(row, end);
+}
+
+// 一覧を入れ替えると困る途中か：ボードの入力欄に打っている（日本語の変換中の文も消さない）か、札を動かしている
+function boardBusy() {
+  const active = document.activeElement;
+  return Boolean(dragging) || Boolean(active && active.matches(".brow .subtask-form input") && active.value);
+}
+
+// 一覧とボードを切り替える。ボードはカードを出さずに開く
+function switchBoard(on) {
+  if (on === Boolean(state.b)) return;
+  go(on ? Object.assign({ b: "1" }, NO_TASK) : { b: "" }, true);
+}
+
+// ボードに重ねて出すカードの枠（#pane-right）を、出す・しまう
+function showPanel(on) {
+  document.body.classList.toggle("show-panel", on);
+}
+
+// 重ねて出したカードを閉じる（「×」と Esc）。新しいタスクの入力欄は # に残らないので、枠だけをしまう
+function closePanel() {
+  if (state.task) {
+    go(NO_TASK, true);
+    return;
+  }
+  clearDetail();
+  showPanel(false);
 }
 
 // 「☆ 今のタスクにする」「★ 今のタスク」：今のタスクを選ぶ・外す（台帳だけに書く）。上の帯のボタンもすぐ合わせる
@@ -2279,33 +2329,25 @@ function showCurrentTask(current) {
   button.title = name ? "今のタスク：" + title + "（押すとカードを出す）" : "";
 }
 
-// ドラッグで動かす：ボードのタスクの札を段階の列へ（task.md の stage の行）、カードのサブタスクを状態の列へ
-// （サブタスクの行の箱の印）。どちらもボタンと同じ経路で送る。見た目は class だけで変える
-let dragging = null; // 動かしている物 { node, kind: "task" か "sub" }
+// サブタスクの札をドラッグして、状態の列へ動かす（カードとボード。ボタンと同じ経路で送る）。見た目は class だけで変える
+let dragging = null; // 動かしている札
 
 function dropTarget(event) {
   if (!dragging || !(event.target instanceof Element)) return null;
-  if (dragging.kind === "task") {
-    const col = event.target.closest(".board .bcol");
-    return col && ui.list.contains(col) ? col : null;
-  }
   const col = event.target.closest(".sub-col");
-  // サブタスクは同じカードの中だけ
-  return col && col.closest(".task-card") === dragging.node.closest(".task-card") ? col : null;
+  return col && taskBox(col) === taskBox(dragging) ? col : null; // 同じカード・同じ行の中だけ
 }
 
 function onDragStart(event) {
-  const target = event.target instanceof Element ? event.target : null;
-  const card = target && target.closest(".board .bcard[data-task]");
-  const sub = !card && target ? target.closest(".sub[data-sub]") : null;
-  const node = card && ui.list.contains(card) ? card : sub && ui.detail.contains(sub) ? sub : null;
-  if (!node) return;
-  dragging = { node: node, kind: card ? "task" : "sub" };
-  node.classList.add("dragging");
-  document.body.classList.add("drag-" + dragging.kind);
+  const sub = event.target instanceof Element ? event.target.closest(".sub[data-sub]") : null;
+  const box = sub && taskBox(sub);
+  if (!box) return;
+  dragging = sub;
+  sub.classList.add("dragging");
+  box.classList.add("drag-sub"); // 落とせる列（同じタスクの3つ）に枠を付ける
   if (event.dataTransfer) {
     event.dataTransfer.effectAllowed = "move";
-    event.dataTransfer.setData("text/plain", node.dataset.task || node.dataset.text || ""); // WebKit は何か要る
+    event.dataTransfer.setData("text/plain", sub.dataset.text || ""); // WebKit は何か要る
   }
 }
 
@@ -2326,16 +2368,8 @@ function onDrop(event) {
   const col = dropTarget(event);
   if (!col) return;
   event.preventDefault();
-  const moved = dragging;
+  const sub = dragging;
   endDrag();
-  if (moved.kind === "task") {
-    const card = moved.node;
-    if (!col.dataset.stage || col.dataset.stage === card.dataset.stage) return;
-    sendTask("/api/task-stage", { task: card.dataset.task, stage: col.dataset.stage, mtime: Number(card.dataset.mtime),
-      size: Number(card.dataset.size) });
-    return;
-  }
-  const sub = moved.node;
   // 「済み」の列には、やめたサブタスクも出す（やめたものを落としても「済み」にはしない）
   if (!col.dataset.state || sub.closest(".sub-col") === col) return;
   writeTask("/api/task-subtask", sub, subtaskFields(sub, col.dataset.state));
@@ -2349,10 +2383,8 @@ function markDrop(col) {
 }
 
 function endDrag() {
-  if (dragging) {
-    dragging.node.classList.remove("dragging");
-    document.body.classList.remove("drag-" + dragging.kind);
-  }
+  if (dragging) dragging.classList.remove("dragging");
+  for (const box of document.querySelectorAll(".drag-sub")) box.classList.remove("drag-sub");
   dragging = null;
   for (const node of document.querySelectorAll(".drop")) node.classList.remove("drop");
 }
@@ -2416,13 +2448,12 @@ function saveOpen(card) {
 
 // 右のペインの Markdown の折りたたみ（<details>）の開け閉め。取り直しの入れ替え（Claude が作業していると、カードや
 // 資料は台帳の更新ごとに入れ替わる）の前に覚え、後で戻す。数が変わったら（本文が変わったら）戻さない
-// （タスクのカードの目的の折りたたみ details.purpose も同じ）
 function foldStates() {
-  return Array.from(ui.detail.querySelectorAll(".md details, details.purpose"), (fold) => fold.open);
+  return Array.from(ui.detail.querySelectorAll(".md details"), (fold) => fold.open);
 }
 
 function restoreFolds(states) {
-  const folds = ui.detail.querySelectorAll(".md details, details.purpose");
+  const folds = ui.detail.querySelectorAll(".md details");
   if (folds.length !== states.length) return;
   folds.forEach((fold, i) => {
     if (fold.open !== states[i]) fold.open = states[i];
@@ -2576,10 +2607,11 @@ function trashTask(button) {
   });
 }
 
-// 「＋ 新しいタスク」：右に入力欄を出す（# には残さない。一覧の行を選べばカードに戻る）。入力欄を出している
+// 「＋ 新しいタスク」：右に入力欄を出す（# には残さない。一覧の行を選べばカードに戻る。ボードでは重ねて出す）。入力欄を出している
 // 間はタブの帯を隠す（次の描画で drawTabs が戻す）
 async function openNewTask() {
   if (!(await load("detail", NEW_TASK_URL))) return;
+  if (state.b) showPanel(true);
   ui.tabs.hidden = true;
   const title = ui.detail.querySelector('#new-task [name="title"]');
   if (title) title.focus();
@@ -2748,7 +2780,6 @@ async function pollStatus() {
     data = await res.json();
   } catch (error) {
     ui.status.textContent = "サーバーにつながりません";
-    showTurn(0); // 分からない数は出さない
     return;
   }
   lastStatus = data;
@@ -2761,47 +2792,13 @@ async function pollStatus() {
   showCounts();
   showCurrentTask(data.task_current);
   showBanner([data.format_warning, data.source_warning].concat(data.errors || []));
-  const now = data.now || { turn: 0, sig: "" };
-  showTurn(now.turn);
-  refreshSince();
   // 更新の時刻は更新が終わったときに変わる。更新の間は、読み終えたセッションから出すよう毎回取り直す。
-  // 動いている会話の状態が変わったとき（束の印が変わったとき）も取り直す
+  // 動いている会話の状態が変わったとき（一覧の印が変わる）と、前に見送ったときも取り直す
   const updated = lastUpdate !== undefined && (data.last_update_at !== lastUpdate || indexing);
-  const moved = lastNowSig !== undefined && now.sig !== lastNowSig;
-  if (updated || moved) refresh(!indexing);
+  const moved = lastLiveSig !== undefined && data.live_sig !== lastLiveSig;
+  if (updated || moved || refreshHeld) refresh(!indexing);
   lastUpdate = data.last_update_at;
-  lastNowSig = now.sig;
-}
-
-// 「あなたの番」の数を、ページの題（ブラウザのタブ）と、アプリの Dock のアイコンに出す
-function showTurn(turn) {
-  const count = Math.max(0, Number(turn) || 0);
-  document.title = count ? "(" + count + ") Tsuzuki" : "Tsuzuki";
-  if (count === shownTurn) return;
-  shownTurn = count;
-  try {
-    window.webkit.messageHandlers.tsuzukiBadge.postMessage(String(count));
-  } catch (error) {
-    /* ブラウザでは何もしない（アプリのときだけ、Dock のアイコンに数を出す） */
-  }
-}
-
-// 束の時刻の文を書き直す（サーバーの ui_now.since_text と同じ書き方）
-function refreshSince() {
-  for (const node of ui.now.querySelectorAll("[data-since]")) {
-    const text = sinceText(Number(node.dataset.since));
-    if (text && node.textContent !== text) node.textContent = text;
-  }
-}
-
-function sinceText(atMs) {
-  if (!atMs) return "";
-  const minutes = Math.max(0, Math.floor((Date.now() - atMs) / 60000));
-  if (minutes < 1) return "1分以内";
-  if (minutes < 60) return minutes + "分前から";
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return hours + "時間前から";
-  return Math.floor(hours / 24) + "日前から";
+  lastLiveSig = data.live_sig;
 }
 
 function showCounts() {
@@ -2819,17 +2816,18 @@ function showBanner(lines) {
   ui.banner.hidden = !shown.length;
 }
 
-// 台帳が更新されたら、選んだものを保ったまま一覧（と左の数・束）を取り直す。follow なら右のペインも
+// 台帳が更新されたら、選んだものを保ったまま一覧（と左の数）を取り直す。follow なら右のペインも
 // 取り直して、開いているカード・資料をファイルに追いつかせる（followDetail）
 async function refresh(follow) {
   if (panes.list.abort) await panes.list.promise; // 描画が一覧を取りに行っている途中なら、取り消さずに待つ
+  refreshHeld = boardBusy();
+  if (refreshHeld) return; // 打ち終えるか、札を離した後の確かめで取り直す
   const st = state;
-  load("now", NOW_URL, true);
   const listed = await load("list", listUrl(st), true);
   if (st !== state || !listed) return;
   load("left", leftUrl(st), true);
   if (panes.detail.url === "") {
-    render(); // まだ何も選んでいなければ（台帳が空だったときなど）、最初の行を選ぶ
+    if (!st.b) render(); // まだ何も選んでいなければ（台帳が空だったときなど）、最初の行を選ぶ
     return;
   }
   if (follow) followDetail(st);
@@ -3182,7 +3180,8 @@ function onKey(event) {
   }
   if (event.key === "Escape" && !ui.toast.hidden && (active === document.body || ui.toast.contains(active))) {
     hideToast();
-    return;
+    // ボードに重ねたカードは、知らせと一緒に閉じる（書いた直後の知らせに Esc を取られて、2回押すことにしない）
+    if (active !== document.body || !document.body.classList.contains("show-panel")) return;
   }
   if (event.key === "f" && event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
     onFindKey(event);
@@ -3255,7 +3254,10 @@ function onKey(event) {
   if (slash) {
     event.preventDefault();
     focusSearch();
-  } else if ((event.key === "ArrowDown" || event.key === "ArrowUp") && plain && !layout.hideList) {
+  } else if (event.key === "Escape" && document.body.classList.contains("show-panel")) {
+    event.preventDefault();
+    closePanel();
+  } else if ((event.key === "ArrowDown" || event.key === "ArrowUp") && plain && listShown()) {
     event.preventDefault();
     // ボタンを押した後でも、続く Enter が一覧の選択に効くよう、ボタンから離れる
     if (active && active.matches("button, a, summary")) active.blur();

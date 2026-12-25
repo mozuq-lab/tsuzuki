@@ -38,16 +38,21 @@ _EM = re.compile(r"(?<!\*)\*(?![\s*])([^*]+?)(?<![\s*])\*(?!\*)")
 _EM_UNDERSCORE = re.compile(r"(?<!\w)_(?![\s_])([^_<]+?)(?<![\s_])_(?!\w)")
 _PLACEHOLDER = re.compile("\x00([0-9]+)\x00")
 
+_SENTENCE_ENDS = "。．.！!？?：:"  # この後の改行は、書いた人が改めた行とみなす（_reflow）
+_WIDE_FROM = 0x2E80  # 和文の文字（漢字・かな・全角の記号）の始まり
+
 _SECONDS_FRACTION = re.compile(r"(:\d{2})\.\d+")
 
 
-def render_markdown(text: str, *, breaks: bool = False) -> str:
+def render_markdown(text: str, *, breaks: bool = False, reflow: bool = False) -> str:
     """Markdown の一部（見出し・段落・箇条書き・番号付きの箇条書き・囲みのコード・引用・横線・表・折りたたみ
     （<details>）と、インラインのコード・太字・斜体・リンク）を HTML にする。ほかの HTML はすべて文字として出す。言語が mermaid の囲みは mermaid-block の div にする。
-    breaks なら、段落・項目の中の1つの改行を <br> にする（囲みのコードと表は変えない）。"""
+    breaks なら、段落・項目の中の1つの改行を <br> にする（囲みのコードと表は変えない）。reflow なら、先に文の途中の改行を
+    つなぐ（_reflow。幅をそろえて折り返して書いた文を、画面の幅で折り返し直す）。"""
     # NUL は _inline の印に使うので、入力の NUL は置換文字にしておく
     text = (text or "").replace("\r\n", "\n").replace("\r", "\n").replace("\x00", "\N{REPLACEMENT CHARACTER}")
-    return "\n".join(_blocks(html.escape(text).split("\n"), 0, breaks))
+    lines = html.escape(text).split("\n")
+    return "\n".join(_blocks(_reflow(lines) if reflow else lines, 0, breaks))
 
 
 def render_inline(text: str) -> str:
@@ -169,6 +174,39 @@ def _blocks(lines: List[str], depth: int, breaks: bool = False) -> List[str]:
             i += 1
         out.append("<p>%s</p>" % _lines(_inline("\n".join(para)), breaks))
     return out
+
+
+def _reflow(lines: List[str]) -> List[str]:
+    """段落・項目の途中の改行をつないだ行。前の行が文の終わり（。など）か強制の改行（末尾の空白2つか \\）なら、つながない。
+    見出し・横線・表・引用・箇条書きの始まり・タグの行と、囲みのコードの中もそのまま。和文どうしは間を空けず、ほかは空白でつなぐ。"""
+    out = []  # type: List[str]
+    fence = ""  # 囲みのコードの中なら、開きの印
+    joins = False  # 前の行に、次の行をつないでよいか
+    for line in lines:
+        m = _FENCE.match(line)
+        s = line.strip()
+        if fence:
+            if len(s) >= len(fence) and s == fence[0] * len(s):
+                fence = ""
+            out.append(line)
+            continue
+        plain = bool(s) and m is None and not _is_hr(line) and _heading(line) is None and "|" not in line \
+            and not s.startswith("&lt;") and _QUOTE.match(line) is None
+        if joins and plain and _ITEM.match(line) is None:
+            before = out[-1].rstrip()
+            wide = _edge(before, -1) >= _WIDE_FROM and _edge(s, 0) >= _WIDE_FROM
+            out[-1] = before + ("" if wide else " ") + line.lstrip()
+        else:
+            out.append(line)
+        if m is not None:
+            fence = m.group(2)
+        joins = plain and not line.endswith(("  ", "\\")) and chr(_edge(s, -1)) not in _SENTENCE_ENDS
+    return out
+
+
+def _edge(s: str, at: int) -> int:
+    """s の端（at は 0 か -1）の文字の番号。太字・斜体・コードの印は飛ばす。"""
+    return ord((s.strip("*_`") or s)[at])
 
 
 def _lines(inline: str, breaks: bool) -> str:

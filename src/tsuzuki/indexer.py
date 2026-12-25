@@ -45,8 +45,8 @@ DRIFT_MIN_NEW_RECORDS = 50
 _REBUILD_TABLES = ("sessions", "session_prs", "session_pr_said", "messages", "digests", "history_prompts", "documents",
                    "doc_links", "mentions", "derived_from", "lineage", "relations", "format_stats", "sources",
                    "places", "tasks", "task_sessions")
-# now_seen は now.SEEN_KEY（見たこと）、task_current は taskcurrent.CURRENT_KEY（今のタスク）。どちらも記録から作り直せない
-_KEEP_META = ("schema_version", "fts", "now_seen", "task_current")
+# task_current は taskcurrent.CURRENT_KEY（今のタスク）。記録から作り直せない
+_KEEP_META = ("schema_version", "fts", "task_current")
 
 
 @dataclass

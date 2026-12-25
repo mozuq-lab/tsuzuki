@@ -275,7 +275,7 @@ def _line2(r: TaskRow) -> str:
 def frag_task_card(d: TaskDetail, *, resume_default: str, home: Optional[str] = None,
                    vscode_terminal: bool = False, prep: Optional[CardPrep] = None,
                    doc_prompt: str = DOC_PROMPT_DEFAULT) -> str:
-    """タスクのカード：題と目的と3つのボタン、段階と待ち、サブタスク、現在地と次の一手、待っていること・
+    """タスクのカード：題と3つのボタン、目的、段階と待ち、サブタスク、現在地と次の一手、待っていること・
     決めたこと・チケット・ブランチと PR、会話、資料（3つの束）、一番下の「設定を変える」と「ゴミ箱に入れる」、
     注意の順。data-mtime は task.md の更新時刻を
     そのままの精度で（repr）持ち、段階と待ちの操作がそれを送り返す。home の下のパスは ~ で出す。
@@ -295,9 +295,9 @@ def frag_task_card(d: TaskDetail, *, resume_default: str, home: Optional[str] = 
         + (["copy"] if resume_default != "copy" else [])
     out = ["<div%s>" % _attrs(("class", "task-card"), ("data-task", row.name), ("data-mtime", repr(d.md_mtime)),
                               ("data-size", d.md_size), ("data-hows", ",".join(hows))),
-           '<div class="dh"><div class="head"><h4>%s</h4><div class="meta">%s</div>%s</div><div class="btns">%s</div>'
-           '</div>' % (_e(row.title), meta, _purpose(d.sections.get("目的")),
-                       _card_buttons(d, resume_default, vscode_terminal)),
+           '<div class="dh"><div class="head"><h4>%s</h4><div class="meta">%s</div></div><div class="btns">%s</div>'
+           '</div>' % (_e(row.title), meta, _card_buttons(d, resume_default, vscode_terminal)),
+           _purpose(d.sections.get("目的")),
            _steps(row, d.sections.get("待っていること"), d.stage_alias), _subtasks(d, home), _status_box(d, boxed), _fields(d),
            _versions(d), _card_prep(prep), _sessions(d.sessions), _documents(d, home, doc_prompt),
            _work_files(d, home, doc_prompt)]
@@ -317,16 +317,15 @@ def _current_button(on: bool) -> str:
 
 
 def _purpose(text: Optional[str]) -> str:
-    """見出しの下の目的：最初の行を出し、2行目からがあれば、押すと全文を開く。目的がなければ空。"""
+    """見出しとボタンの下の目的：カードの幅いっぱいに、全文を出す。文の途中の改行はつなぎ、文の終わりの改行・箇条書き・
+    空行は残す。目的がなければ空。"""
     body = (text or "").strip()
     if not body:
         return ""
-    first = _BULLET_MARK.sub("", body.splitlines()[0].strip())
-    rest = "\n".join(body.splitlines()[1:]).strip()
-    if not rest:
-        return '<div class="purpose"><span class="lab">目的</span>%s</div>' % render_inline(first)
-    return ('<details class="purpose"><summary><span class="lab">目的</span>%s</summary>%s</details>'
-            % (render_inline(first), _markdown(body)))
+    if "\n" not in body:
+        body = _BULLET_MARK.sub("", body)  # 1行だけなら、箇条書きの印は要らない
+    return '<div class="purpose"><span class="lab">目的</span><div class="md">%s</div></div>' % render_markdown(
+        body, breaks=True, reflow=True)
 
 
 def _subtasks(d: TaskDetail, home: Optional[str]) -> str:
@@ -341,17 +340,15 @@ def _subtasks(d: TaskDetail, home: Optional[str]) -> str:
            % (_e("%s/%s 済み" % (_n(done), _n(total))), done, total)) if total else ""
     head = '<div class="sec subhead">サブタスク %s%s</div>' % (bar, _button(
         "＋ 足す", "more", ("data-action", "subtask-add")))
-    form = ('<form class="subtask-form" autocomplete="off" hidden><input%s>'
-            '<button type="submit" class="btn pri">足す</button>'
-            '<button type="button" class="btn" data-action="form-cancel">やめる</button></form>' % _attrs(
-                ("name", "text"), ("maxlength", ST.MAX_TEXT), ("required", ""), ("aria-label", "足すサブタスク"),
-                ("placeholder", "task.md の「## サブタスク」の最後に「- [ ] …」で足します")))
+    form = subtask_form("task.md の「## サブタスク」の最後に「- [ ] …」で足します")
     if not subs:
         return '<div class="subtasks">%s%s<div class="none">%s</div></div>' % (head, form, _e(NO_SUBTASKS))
     cols = []
-    for state, label in (("todo", "未着手"), ("doing", "進行中"), ("done", "済み")):
-        members = [v for v in subs if v.sub.state == state or (state == "done" and v.sub.state == "dropped")]
-        cards = "".join(_subtask_card(v, d.path, home) for v in members) or '<div class="none">なし</div>'
+    views = {v.sub.index: v for v in subs}
+    for state, label in SUB_COLUMNS:
+        members = sub_column([v.sub for v in subs], state)
+        cards = "".join(subtask_card(sub, _subtask_extra(views[sub.index], d.path, home)) for sub in members) \
+            or '<div class="none">なし</div>'
         cols.append('<div class="sub-col" data-state="%s"><div class="ch">%s <em>%s</em></div>%s</div>' % (
             state, label, _n(len(members)), cards))
     return '<div class="subtasks">%s%s<div class="sub-board">%s</div></div>' % (head, form, "".join(cols))
@@ -362,23 +359,44 @@ _SUB_MOVES = {"todo": (("doing", "▶ 始める"), ("done", "✓ 済み")), "doi
               "done": (("todo", "↩ 戻す"),), "dropped": (("todo", "↩ 戻す"),)}
 
 
-def _subtask_card(v: SubtaskView, task_dir: str, home: Optional[str]) -> str:
-    """サブタスクの札：文、書かれた資料の札（押すとタブで開く）、補足の行、状態を変えるボタン。data-text は書く前に
-    サーバーが行の文と比べる（変わっていれば書かない）。"""
-    sub = v.sub
-    docs = "".join(_subtask_doc(doc.label, doc.item, task_dir, home) for doc in v.docs)
-    notes = "".join('<div class="sn"><span class="mk">%s</span>%s</div>' % (_STEP_MARKS.get(step, "・"),
-                                                                             render_inline(text))
-                    for step, text in sub.notes)
+SUB_COLUMNS = (("todo", "未着手"), ("doing", "進行中"), ("done", "済み"))  # サブタスクの列：(状態, 見出し)
+
+
+def sub_column(subs: Sequence[ST.Subtask], state: str) -> List[ST.Subtask]:
+    """state の列に並べるサブタスク（書いた順）。やめたものは、済みの列に入れる。"""
+    return [s for s in subs if s.state == state or (state == "done" and s.state == "dropped")]
+
+
+def subtask_form(hint: str) -> str:
+    """サブタスクを足す入力欄（初めは hidden。「＋ 足す」で開く）。hint は、空の欄に薄く出す案内。"""
+    return ('<form class="subtask-form" autocomplete="off" hidden><input%s>'
+            '<button type="submit" class="btn pri">足す</button>'
+            '<button type="button" class="btn" data-action="form-cancel">やめる</button></form>' % _attrs(
+                ("name", "text"), ("maxlength", ST.MAX_TEXT), ("required", ""), ("aria-label", "足すサブタスク"),
+                ("placeholder", hint)))
+
+
+def subtask_card(sub: ST.Subtask, extra: str = "") -> str:
+    """サブタスクの札：文、extra（カードでは、書かれた資料の札と補足の行）、状態を変えるボタン。data-text は書く前に
+    サーバーが行の文と比べる（変わっていれば書かない）。カードとボードで使う。"""
     steps_done, steps_total = sub.steps
     steps = ' <span class="steps-n">%s</span>' % _e("%d/%d" % (steps_done, steps_total)) if steps_total else ""
     moves = "".join(_button(label, "more", ("data-action", "subtask-state"), ("data-state", state))
                     for state, label in _SUB_MOVES[sub.state])
     dropped = '<span class="tag dropped">やめた</span>' if sub.state == "dropped" else ""
-    return ('<div%s><div class="sx">%s%s%s</div>%s%s<div class="sbtns">%s</div></div>' % (
+    return '<div%s><div class="sx">%s%s%s</div>%s<div class="sbtns">%s</div></div>' % (
         _attrs(("class", "sub " + sub.state), ("draggable", "true"), ("data-sub", sub.index), ("data-text", sub.text)),
-        dropped, render_inline(sub.text), steps, '<div class="sdocs">%s</div>' % docs if docs else "",
-        '<div class="snotes">%s</div>' % notes if notes else "", moves))
+        dropped, render_inline(sub.text), steps, extra, moves)
+
+
+def _subtask_extra(v: SubtaskView, task_dir: str, home: Optional[str]) -> str:
+    """カードの札に足す物：書かれた資料の札（押すとタブで開く）と、補足の行。"""
+    docs = "".join(_subtask_doc(doc.label, doc.item, task_dir, home) for doc in v.docs)
+    notes = "".join('<div class="sn"><span class="mk">%s</span>%s</div>' % (_STEP_MARKS.get(step, "・"),
+                                                                             render_inline(text))
+                    for step, text in v.sub.notes)
+    return ('<div class="sdocs">%s</div>' % docs if docs else "") + (
+        '<div class="snotes">%s</div>' % notes if notes else "")
 
 
 def _subtask_doc(label: str, item: TaskFileItem, task_dir: str, home: Optional[str]) -> str:

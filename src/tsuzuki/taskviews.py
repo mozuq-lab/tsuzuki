@@ -66,11 +66,13 @@ class TaskRow:
     line2: str
     live_label: str = ""  # 結び付いた会話のうち、一番急ぐものの印（now.most_urgent）。動いていなければ空
     after_handoff: int = 0  # 引き継ぎ（task.md の updated）の後の、結び付いた会話の本人の入力の数
-    purpose: str = ""  # 目的の最初の行（箇条書きの印を除く）
+    purpose: str = ""  # 目的の全文（空白と改行は1つの空白にまとめる。最初の行の箇条書きの印は除く）
     sub_done: int = 0  # サブタスクのうち済みの数
     sub_total: int = 0  # サブタスクの数（やめたものを除く）
-    sub_now: str = ""  # 進行中のサブタスクの文（最初の1つ）。なければ空
-    md_mtime: float = 0.0  # 台帳の task.md の更新時刻と大きさ（ボードの札から段階を変えるときに送り返す）
+    subtasks: List[ST.Subtask] = field(default_factory=list)  # ボードに並べるサブタスク（書いた順）
+    sub_mtime: float = 0.0  # subtasks を読んだときの task.md の更新時刻と大きさ（ボードからサブタスクを書くときに送り返す）
+    sub_size: int = 0
+    md_mtime: float = 0.0  # 台帳の task.md の更新時刻と大きさ（ボードから段階を変えるときに送り返す）
     md_size: int = 0
     current: bool = False  # 今のタスク（taskcurrent）
 
@@ -347,7 +349,7 @@ def _task_row(r: sqlite3.Row, sessions: List[sqlite3.Row], prs: List[str], place
     if not line2:
         recap = next((s["recap"].strip() for s in ordered if s["recap"] and s["recap"].strip()), "")
         label, line2 = ("要約", recap) if recap else ("", "")
-    subs = read_subtasks(os.path.join(r["path"], T.TASK_MD))
+    subs, sub_mtime, sub_size = _read_subtasks(os.path.join(r["path"], T.TASK_MD))
     done, total = ST.progress(subs)
     return TaskRow(
         name=r["name"], title=r["title"], ticket=r["ticket"], stage=stage, stage_label=T.stage_label(stage),
@@ -356,30 +358,35 @@ def _task_row(r: sqlite3.Row, sessions: List[sqlite3.Row], prs: List[str], place
         n_sessions=sum(1 for s in sessions if s["kind"] == "interactive"),
         live=any(s["id"] in live for s in sessions), pr_numbers=_pr_numbers(prs), line2_label=label, line2=line2,
         live_label=most_urgent(live.get(s["id"]) for s in sessions), after_handoff=after_handoff,
-        purpose=_first_line(sections.get("目的"), strip_bullet=True), sub_done=done, sub_total=total,
-        sub_now=next((sub.text for sub in subs if sub.state == "doing"), ""), md_mtime=r["md_mtime"] or 0.0,
+        purpose=_BULLET_PREFIX.sub("", " ".join((sections.get("目的") or "").split())), sub_done=done, sub_total=total,
+        subtasks=subs, sub_mtime=sub_mtime, sub_size=sub_size, md_mtime=r["md_mtime"] or 0.0,
         md_size=r["md_size"] or 0, current=current)
 
 
 def read_subtasks(task_md: str) -> List[ST.Subtask]:
-    """task.md の「## サブタスク」の節（台帳には持たず、画面を出すたびに読む）。更新時刻（ns）と大きさが前に
-    読んだときと同じなら、覚えた結果を使う（返す物は書き換えない）。読めなければ空。"""
+    """task.md の「## サブタスク」の節（台帳には持たず、画面を出すたびに読む）。読めなければ空。"""
+    return _read_subtasks(task_md)[0]
+
+
+def _read_subtasks(task_md: str) -> Tuple[List[ST.Subtask], float, int]:
+    """（サブタスク、読む前に見た更新時刻、大きさ）。更新時刻（ns）と大きさが前に読んだときと同じなら、覚えた結果を
+    使う（返す物は書き換えない）。読めなければ（空、0、0）。"""
     try:
         st = os.stat(task_md)
     except OSError:
-        return []
+        return [], 0.0, 0
     hit = _subtask_cache.get(task_md)
     if hit is not None and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
-        return hit[2]
+        return hit[2], st.st_mtime, st.st_size
     try:
         with open(task_md, "rb") as f:
             found = ST.parse_subtasks(f.read().decode("utf-8", errors="replace"))
     except OSError:
-        return []
+        return [], 0.0, 0
     if len(_subtask_cache) >= SUBTASK_CACHE_MAX:
         _subtask_cache.clear()
     _subtask_cache[task_md] = (st.st_mtime_ns, st.st_size, found)
-    return found
+    return found, st.st_mtime, st.st_size
 
 
 def _handoff_reference(r: sqlite3.Row) -> Optional[float]:

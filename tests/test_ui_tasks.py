@@ -637,7 +637,7 @@ class UiTasksTest(SafeMarkup, unittest.TestCase):
             self.assertIn(part, html)
         # 目的は欄には出さず、題の下に1行で出す
         self.assertEqual(html.count("期限を延ばす"), 1)
-        self.assertIn('<div class="purpose"><span class="lab">目的</span>期限を延ばす</div>', html)
+        self.assertIn('<div class="purpose"><span class="lab">目的</span><div class="md"><p>期限を延ばす</p></div></div>', html)
         none = frag_task_card(make_detail(row=make_row(ticket=None), ticket_links=[], branch=None,
                                           sections={"待っていること": "経理の回答\n- 締め日"}), resume_default="vscode")
         self.assertIn('<div class="k">チケット</div><div class="v none">チケットなし</div>', none)
@@ -1173,13 +1173,20 @@ class UiTasksTest(SafeMarkup, unittest.TestCase):
         self.assertIn(' ・ <span class="subp">サブタスク 1/3</span>', a)
         self.assertNotIn("サブタスク", html[html.index('data-task="d"'):])  # サブタスクがなければ出さない
 
-    def test_card_purpose_folds_when_it_has_more_lines(self):
-        html = frag_task_card(make_detail(sections={"目的": "- 期限を **延ばす**\n- 夜間も切れない", "現在地": "x"}),
-                              resume_default="vscode")
-        self.assertIn('<details class="purpose"><summary><span class="lab">目的</span>期限を <strong>延ばす</strong>'
-                      '</summary><div class="md"><ul><li>期限を <strong>延ばす</strong></li><li>夜間も切れない</li></ul>'
-                      '</div></details>', html)
-        self.assertLess(html.index('class="purpose"'), html.index('<div class="btns">'))
+    def test_card_shows_the_whole_purpose_across_the_card(self):
+        def purpose(text):
+            html = frag_task_card(make_detail(sections={"目的": text, "現在地": "x"}), resume_default="vscode")
+            # 見出しとボタンの枠（.dh）の外、段階の上に置く（ボタンの分だけ狭くならない）
+            self.assertRegex(html, r'<div class="btns">(?:<button[^>]*>[^<]*</button>)+</div></div><div class="purpose">')
+            body = html[html.index('<div class="purpose">'):html.index('<div class="steps">')]
+            self.assertTrue(body.startswith('<div class="purpose"><span class="lab">目的</span><div class="md">'), body)
+            return body[body.index('<div class="md">') + len('<div class="md">'):-len("</div></div>")]
+        self.assertEqual(purpose("- 期限を **延ばす**\n- 夜間も切れない"),
+                         "<ul><li>期限を <strong>延ばす</strong></li><li>夜間も切れない</li></ul>")
+        # 文の途中の改行はつなぎ、文の終わりの改行と空行は残す
+        self.assertEqual(purpose("ログインの期限を\n延ばす。\n夜間も切れない\n\n次の段落"),
+                         "<p>ログインの期限を延ばす。<br>\n夜間も切れない</p>\n<p>次の段落</p>")
+        self.assertEqual(purpose("- 期限を延ばす"), "<p>期限を延ばす</p>")  # 1行だけなら、箇条書きの印は出さない
         none = frag_task_card(make_detail(sections={"現在地": "x"}), resume_default="vscode")
         self.assertNotIn("purpose", none)
 
@@ -1267,7 +1274,7 @@ class UiTasksTest(SafeMarkup, unittest.TestCase):
 
     def test_every_fragment_escapes_hostile_text(self):
         row = make_row(name=EVIL_NAME, title=EVIL, ticket=EVIL, place_label=EVIL, line2=EVIL, line2_label=EVIL,
-                       pr_numbers=[EVIL], status="waiting", purpose=EVIL, sub_now=EVIL, sub_done=1, sub_total=2,
+                       pr_numbers=[EVIL], status="waiting", purpose=EVIL, sub_done=1, sub_total=2,
                        current=True)
         evil_file = file_item(TASK + "/" + EVIL_FILE, rel_path=EVIL_FILE, kind=EVIL, kind_label=EVIL, title=EVIL,
                               excerpt=EVIL, relation=EVIL, doc_id=5)
@@ -1301,7 +1308,7 @@ class UiTasksTest(SafeMarkup, unittest.TestCase):
                 m = self.assertSafe(fragment)
                 self.assertIn(EVIL, m.text)
         self.assertEqual(Markup(fragments["list"]).values("data-task"), [EVIL_NAME])
-        self.assertEqual(Markup(fragments["board"]).values("data-task"), [EVIL, EVIL_NAME])  # 読めない段階は最初の列
+        self.assertEqual(Markup(fragments["board"]).values("data-task"), [EVIL_NAME] * 2 + [EVIL] * 2)  # 行の枠と、押す所
         self.assertIn(EVIL, Markup(fragments["card"]).values("data-text"))
         self.assertEqual(Markup(fragments["card"]).values("data-task"), [EVIL_NAME])
         self.assertIn(EVIL, Markup(fragments["new"]).values("value"))

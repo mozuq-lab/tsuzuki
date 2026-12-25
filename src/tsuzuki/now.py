@@ -1,88 +1,41 @@
-"""今動いている会話の状態を分け、「あなたの番」の束を作る。
+"""今動いている会話の状態を分け、一覧の行とカードの印にする。
 
 状態は Claude Code が ~/.claude/sessions/<pid>.json に書く status・waitingFor・statusUpdatedAt から決める
 （sources/live.py）。分け方は Claude Code 自身の分け方（許可・質問・なし）に合わせる。値は Claude Code の内部の
-ものなので、知らない値は「実行中」（状態が分からない）に倒し、あなたの番には数えない。
+ものなので、知らない値は「実行中」（状態が分からない）に倒し、本人を待っている印にはしない。
 
-返事待ち（Claude の応答が終わって、本人の番になっている）は、その状態になってから REPLY_HOURS まで数える。
-過ぎたものと、本人が「見た」にしたものは「開いたまま」に畳む。見たことは「そのセッションの、その時刻に始まった
-返事待ち」に付ける（台帳の meta の SEEN_KEY に {セッション: 時刻（UNIX ミリ秒）} の JSON）。状態が変われば時刻が
-変わるので、次の返事待ちはまた数える。読むだけのほかは、この見たことだけを台帳に書く。
+返事待ち（Claude の応答が終わって、本人の番になっている）は、その状態になってから REPLY_HOURS までで、過ぎたら
+「開いたまま」にする。読むだけで、台帳には書かない。
 """
 import hashlib
 import json
 import sqlite3
-from dataclasses import dataclass
-from typing import Dict, Iterable, List, Optional, Sequence, Set
+from typing import Dict, Iterable, Optional, Sequence, Set
 
 from tsuzuki.sources.live import LiveSession
-from tsuzuki.store import get_meta, set_meta
 
 PERMISSION, QUESTION, REPLY, BUSY, IDLE, UNKNOWN = "permission", "question", "reply", "busy", "idle", "unknown"
-TURN, WORKING, OPEN = "turn", "working", "open"  # 束：あなたの番・動いている・開いたまま
-# 状態ごとの（一覧の印、束）。並びは急ぐ順（タスクの印は、結び付いた会話のうち一番急ぐもの）
-STATES = {
-    PERMISSION: ("許可待ち", TURN),
-    QUESTION: ("答え待ち", TURN),
-    REPLY: ("返事待ち", TURN),
-    BUSY: ("動作中", WORKING),
-    IDLE: ("開いたまま", OPEN),
-    UNKNOWN: ("実行中", OPEN),
-}
+# 状態ごとの印。並びは急ぐ順（タスクの印は、結び付いた会話のうち一番急ぐもの）
+STATES = {PERMISSION: "許可待ち", QUESTION: "答え待ち", REPLY: "返事待ち", BUSY: "動作中", IDLE: "開いたまま",
+          UNKNOWN: "実行中"}
 URGENCY = tuple(STATES)
-TURN_LABELS = frozenset(label for label, group in STATES.values() if group == TURN)  # 目立たせる印
-GROUPS = ((TURN, "あなたの番"), (WORKING, "動いている"), (OPEN, "開いたまま"))
+TURN = (PERMISSION, QUESTION, REPLY)  # 本人を待っている状態
+TURN_LABELS = frozenset(STATES[state] for state in TURN)  # 目立たせる印
 REPLY_HOURS = 24
-SEEN_KEY = "now_seen"
 QUESTION_REASONS = ("input needed",)  # waitingFor のうち、質問（ほかの理由は許可とみなす）
 NOT_BLOCKING = ("dialog open",)  # 本人が画面のダイアログを開いているだけ（応答の終わった会話と同じに扱う）
 
 
-@dataclass
-class NowItem:
-    """束の1行。title から後ろは decorate が足す。"""
-    session_id: str
-    state: str  # STATES の鍵
-    since: Optional[float]  # その状態になった時刻（UNIX 秒）
-    pid: int
-    cwd: str
-    entrypoint: str
-    name: str
-    title: str = ""
-    place: str = ""
-    task: Optional[str] = None  # 結び付いたタスクのフォルダー名
-    task_title: str = ""
-    ticket: str = ""
-
-    @property
-    def label(self) -> str:
-        return STATES[self.state][0]
-
-    @property
-    def group(self) -> str:
-        return STATES[self.state][1]
-
-    @property
-    def at_ms(self) -> Optional[int]:
-        return ms(self.since)
+def classify(s: LiveSession, *, now: float, talked: Optional[Set[str]] = None) -> str:
+    """状態の鍵（STATES）。返事待ちは REPLY_HOURS を過ぎたら IDLE。時刻のない返事待ちは、いつからか分からないので
+    IDLE に倒す。talked（台帳で入力が1回以上ある会話）を渡せば、そこにない会話（起動しただけで、まだ何も送って
+    いない）の返事待ちも IDLE にする。claude -p（entrypoint が sdk で始まる）の会話は、本人が答える物ではないので、
+    本人を待っている状態にはしない（UNKNOWN）。"""
+    state = _classify(s, now=now, talked=talked)
+    return UNKNOWN if _is_sdk(s) and state in TURN else state
 
 
-def ms(seconds: Optional[float]) -> Optional[int]:
-    return None if seconds is None else int(round(seconds * 1000))
-
-
-def classify(s: LiveSession, *, now: float, seen: Dict[str, int], talked: Optional[Set[str]] = None) -> str:
-    """状態の鍵（STATES）。返事待ちは REPLY_HOURS を過ぎたか、見たことになっていれば IDLE。時刻のない返事待ちは、
-    いつからか分からないので IDLE に倒す（数に入れ続けないため）。talked（台帳で入力が1回以上ある会話）を渡せば、
-    そこにない会話（起動しただけで、まだ何も送っていない）の返事待ちも IDLE にする。claude -p（entrypoint が
-    sdk で始まる）の会話は、本人が答える物ではないので、あなたの番にはしない（UNKNOWN）。"""
-    state = _classify(s, now=now, seen=seen, talked=talked)
-    if s.entrypoint.startswith("sdk") and STATES[state][1] == TURN:
-        return UNKNOWN
-    return state
-
-
-def _classify(s: LiveSession, *, now: float, seen: Dict[str, int], talked: Optional[Set[str]]) -> str:
+def _classify(s: LiveSession, *, now: float, talked: Optional[Set[str]]) -> str:
     if s.status == "busy":
         return BUSY
     if s.status == "waiting" and s.waiting_for not in NOT_BLOCKING:
@@ -90,17 +43,18 @@ def _classify(s: LiveSession, *, now: float, seen: Dict[str, int], talked: Optio
     if s.status in ("idle", "waiting"):
         if s.status_at is None or now - s.status_at > REPLY_HOURS * 3600:
             return IDLE
-        if talked is not None and s.session_id not in talked:
-            return IDLE
-        return IDLE if seen.get(s.session_id) == ms(s.status_at) else REPLY
+        return REPLY if talked is None or s.session_id in talked else IDLE
     return UNKNOWN
 
 
-def annotate(live: Dict[str, LiveSession], *, now: float, seen: Dict[str, int],
-             talked: Optional[Set[str]] = None) -> Dict[str, LiveSession]:
+def _is_sdk(s: LiveSession) -> bool:
+    return s.entrypoint.startswith("sdk")
+
+
+def annotate(live: Dict[str, LiveSession], *, now: float, talked: Optional[Set[str]] = None) -> Dict[str, LiveSession]:
     """live のそれぞれに state（classify の鍵）を付けて、そのまま返す（一覧の印に使う）。"""
     for s in live.values():
-        s.state = classify(s, now=now, seen=seen, talked=talked)
+        s.state = classify(s, now=now, talked=talked)
     return live
 
 
@@ -122,70 +76,20 @@ def _state(s: LiveSession) -> str:
 
 def label_of(s: Optional[LiveSession]) -> str:
     """一覧の印。動いていなければ空。状態を付けていなければ「実行中」。"""
-    return "" if s is None else STATES[_state(s)][0]
+    return "" if s is None else STATES[_state(s)]
 
 
 def most_urgent(sessions: Iterable[Optional[LiveSession]]) -> str:
     """いくつかの会話のうち、一番急ぐものの印（タスクの印）。動いているものがなければ空。"""
     states = [_state(s) for s in sessions if s is not None]
-    return STATES[min(states, key=URGENCY.index)][0] if states else ""
+    return STATES[min(states, key=URGENCY.index)] if states else ""
 
 
-# 見たこと
-
-def read_seen(conn: sqlite3.Connection) -> Dict[str, int]:
-    try:
-        data = json.loads(get_meta(conn, SEEN_KEY) or "{}")
-    except ValueError:
-        return {}
-    if not isinstance(data, dict):
-        return {}
-    return {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, int) and not isinstance(v, bool)}
-
-
-def mark_seen(conn: sqlite3.Connection, session_id: str, at_ms: int, live_ids: Iterable[str]) -> None:
-    """見たことにする。動いていないセッションの分は、ついでに消す。読む前に書き込みの鍵を取る（BEGIN IMMEDIATE）
-    ので、ほかの「見た」（同じ台帳のほかの Tsuzuki も）と、読んでから書くまでの間が重ならない。"""
-    alive = set(live_ids)
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        seen = {k: v for k, v in read_seen(conn).items() if k in alive}
-        seen[session_id] = at_ms
-        set_meta(conn, SEEN_KEY, json.dumps(seen, sort_keys=True))
-    except BaseException:
-        conn.rollback()
-        raise
-    conn.commit()
-
-
-# 束
-
-def collect(conn: sqlite3.Connection, live: Dict[str, LiveSession], *, now: float,
-            seen: Dict[str, int]) -> List[NowItem]:
-    """束の項目を、急ぐ順・その中で新しい順に。claude -p（entrypoint が sdk で始まる）と、台帳でヘッドレスの
-    セッションは除く。台帳で入力のない会話は、返事待ちにしない（classify の talked）。"""
-    ids = list(live)
-    headless = set()
-    for i in range(0, len(ids), 500):
-        chunk = ids[i:i + 500]
-        headless.update(r[0] for r in conn.execute(
-            "SELECT id FROM sessions WHERE kind = 'headless' AND id IN (%s)" % ",".join("?" * len(chunk)), chunk))
-    talked = talked_ids(conn, ids)
-    items = [NowItem(s.session_id, classify(s, now=now, seen=seen, talked=talked), s.status_at, s.pid, s.cwd,
-                     s.entrypoint, s.name)
-             for s in live.values() if not s.entrypoint.startswith("sdk") and s.session_id not in headless]
-    items.sort(key=lambda it: (URGENCY.index(it.state), -(it.since or 0.0), it.session_id))
-    return items
-
-
-def signature(items: Sequence[NowItem]) -> str:
-    """束の印。状態と、その時刻と、並びだけで決まる（題は台帳の更新の後に取り直して追いつく）。"""
-    text = json.dumps([[it.session_id, it.state, it.at_ms] for it in items])
-    return hashlib.sha1(text.encode("utf-8")).hexdigest()[:16]
-
-
-def turn_count(items: Sequence[NowItem]) -> int:
-    return sum(1 for it in items if it.group == TURN)
+def signature(live: Dict[str, LiveSession]) -> str:
+    """動いている会話の状態の印（画面は、これが変わったら一覧を取り直す）。会話と状態だけで決まる。claude -p は、
+    始まりと終わりのたびに取り直さないよう除く。"""
+    states = sorted((s.session_id, _state(s)) for s in live.values() if not _is_sdk(s))
+    return hashlib.sha1(json.dumps(states).encode("utf-8")).hexdigest()[:16]
 
 
 def linked_tasks(conn: sqlite3.Connection, ids: Sequence[str]) -> Dict[str, sqlite3.Row]:
@@ -202,21 +106,3 @@ def linked_tasks(conn: sqlite3.Connection, ids: Sequence[str]) -> Dict[str, sqli
                 chunk):
             tasks.setdefault(r["session_id"], r)
     return tasks
-
-
-def decorate(conn: sqlite3.Connection, items: List[NowItem], *, labels: Dict[str, str],
-             titles: Dict[str, str]) -> List[NowItem]:
-    """題と場所と、結び付いたタスク（linked_tasks）を足す。titles・labels は台帳のセッションの題と場所の短い名前
-    （views.session_rows から）。台帳にない会話の題は、Claude Code の付けた名前か、作業ディレクトリの名前。"""
-    tasks = linked_tasks(conn, [it.session_id for it in items])
-    for it in items:
-        it.title = titles.get(it.session_id) or it.name or _basename(it.cwd) or it.session_id[:8]
-        it.place = labels.get(it.session_id, "")
-        found = tasks.get(it.session_id)
-        if found is not None:
-            it.task, it.task_title, it.ticket = found["name"], found["title"], found["ticket"] or ""
-    return items
-
-
-def _basename(path: str) -> str:
-    return path.rstrip("/").rsplit("/", 1)[-1] if path else ""
